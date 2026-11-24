@@ -525,6 +525,14 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
       assert.throws(() => relay.resolvePeerIdentityForRegistration("claude:P/reviewer", "claude"), /is an address, not a session ID/);
       assert.throws(() => relay.resolveSenderPeer("claude:P/reviewer", "claude"), /no registered peer has exactly that address/);
       assert.equal(store.getPeerById("claude:real-1")?.role, "orig");
+      // 旧格式 "<项目>/<别名>" 也只认精确匹配
+      assert.equal(relay.resolveSenderPeer("@P/reviewer-2", "claude").peer_id, "claude:real-1");
+      assert.throws(() => relay.resolveSenderPeer("@P/reviewer", "claude"), /no registered peer has exactly that address/);
+      assert.throws(() => relay.resolvePeerIdentityForRegistration("P/reviewer", "claude"), /is an address, not a session ID/);
+      assert.deepEqual(relay.resolvePeerIdentityForRegistration("P/reviewer-2", "claude"), {
+        agent_kind: "claude",
+        native_id: "real-1",
+      });
 
       // 设了 T3CODE_THREAD_ID 时，简写地址也按地址认人，不写 provider binding
       process.env.T3CODE_THREAD_ID = "t3-9";

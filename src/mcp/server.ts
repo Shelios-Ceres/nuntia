@@ -219,7 +219,7 @@ async function main() {
       alias: z
         .string()
         .optional()
-        .describe("Short handle, unique among this agent's conversations in the project (e.g. 'backend', 'reviewer', 'my-app/reviewer', or 'claude:my-app/reviewer')."),
+        .describe("Short handle, unique within the project (per agent once agent-scoped aliases are enabled), e.g. 'backend', 'reviewer', 'my-app/reviewer', or 'claude:my-app/reviewer'."),
       topic: z
         .string()
         .optional()
@@ -615,7 +615,7 @@ async function main() {
       alias: z
         .string()
         .optional()
-        .describe("Optional short alias to assign to the newly spawned conversation (unique among that agent's conversations in the target project)."),
+        .describe("Optional short alias to assign to the newly spawned conversation (unique within the target project; per agent once agent-scoped aliases are enabled)."),
       role: z.string().optional().describe("Optional role description for the new conversation."),
       tags: z.array(z.string()).optional().describe("Optional tags for the new conversation."),
       title: z

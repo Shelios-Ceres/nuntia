@@ -83,9 +83,10 @@ export class NuntiaRelay {
       );
     }
 
-    // 0. 新地址 "<agent>:<项目>/<别名>" 和 peer_id 形状相同，不能当 peer_id 解析，否则会注册出幽灵 peer。
-    //    已注册的地址解析成对应的 peer；没注册的直接报错。
-    if (parseAgentAddress(sid)) {
+    // 0. 地址（新格式 "<agent>:<项目>/<别名>" 或旧格式 "<项目>/<别名>"）不是 session ID：
+    //    只按精确匹配认人，认不出就报错。新格式和 peer_id 形状相同，不这样会注册出幽灵 peer；
+    //    走前缀匹配则会把别人的记录认成自己。会话 ID 永远不含 "/"。
+    if (sid.includes("/")) {
       const addressedPeer = this.store.resolveAddressExact(sid);
       if (!addressedPeer) {
         throw new Error(
@@ -163,9 +164,9 @@ export class NuntiaRelay {
       );
     }
 
-    // 新地址 "<agent>:<项目>/<别名>" 只按精确匹配认人，并且排在 T3 托管和 peer_id 逻辑之前：
-    // 否则会被写成 provider binding，或按 peer_id 自动注册出幽灵 peer。
-    if (parseAgentAddress(trimmed)) {
+    // 地址（新旧格式都算，会话 ID 永远不含 "/"）只按精确匹配认人，并且排在 T3 托管和 peer_id 逻辑之前：
+    // 否则会被写成 provider binding、按 peer_id 自动注册出幽灵 peer，或按前缀把别人认成自己。
+    if (trimmed.includes("/")) {
       const addressedPeer = this.store.resolveAddressExact(trimmed);
       if (addressedPeer) return addressedPeer;
       throw new Error(

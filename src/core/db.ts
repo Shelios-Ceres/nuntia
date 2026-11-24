@@ -606,21 +606,41 @@ export class NuntiaStore {
    * 前缀匹配在这里会把别人的记录认成自己，进而被改写。
    */
   resolveAddressExact(address: string): Peer | null {
-    const addressed = parseAgentAddress(address);
-    if (!addressed) return null;
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower = ?`,
-      )
-      .all(
-        addressed.project.toLowerCase(),
-        addressed.agent_kind,
-        addressed.alias.toLowerCase(),
-      ) as Record<string, unknown>[];
-    if (rows.length !== 1) return null;
-    const peer = this.rowToPeer(rows[0]);
-    if (peer.agent_kind === "t3code") return peer;
-    return this.resolveOwnerPeerForProvider(peer.native_id, peer.agent_kind) ?? peer;
+    const stripped = address.trim().replace(/^@+/, "");
+    const addressed = parseAgentAddress(stripped);
+    let rows: Record<string, unknown>[];
+    if (addressed) {
+      rows = this.db
+        .prepare(
+          `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower = ?`,
+        )
+        .all(
+          addressed.project.toLowerCase(),
+          addressed.agent_kind,
+          addressed.alias.toLowerCase(),
+        ) as Record<string, unknown>[];
+    } else {
+      // 旧格式 "<项目>/<别名>"：同样只认精确匹配
+      const slashIdx = stripped.indexOf("/");
+      if (slashIdx <= 0) return null;
+      const proj = stripped.slice(0, slashIdx).trim().toLowerCase();
+      const alias = stripped.slice(slashIdx + 1).trim().toLowerCase();
+      if (!proj || !alias) return null;
+      rows = this.db
+        .prepare(`SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ?`)
+        .all(proj, alias) as Record<string, unknown>[];
+    }
+    // 托管的 provider 行提升成它的 T3 owner；提升后正好一个人才算认出来
+    const distinct = new Map<string, Peer>();
+    for (const r of rows) {
+      const peer = this.rowToPeer(r);
+      const resolved =
+        peer.agent_kind === "t3code"
+          ? peer
+          : (this.resolveOwnerPeerForProvider(peer.native_id, peer.agent_kind) ?? peer);
+      distinct.set(resolved.peer_id, resolved);
+    }
+    return distinct.size === 1 ? [...distinct.values()][0] : null;
   }
 
   /**
