@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import type { Message, Peer } from "./types.js";
+import type { AgentKind, Message, Peer } from "./types.js";
+import { formatQualifiedAlias } from "./address.js";
 
 const INLINE_MAX_CHARS = 5000;
 const BAT_INLINE_MAX_CHARS = 400;
@@ -209,10 +210,13 @@ export function formatSpawnPromptFull(params: {
   message: Message;
   fromPeer: Peer | null;
   projectName: string;
+  agentKind: AgentKind;
   alias?: string | null;
 }): string {
   const header = `[NUNTIA SPAWN] Spawned in project "${params.projectName}"${
-    params.alias ? ` with alias "@${params.projectName}/${params.alias}"` : ""
+    params.alias
+      ? ` with alias "@${formatQualifiedAlias(params.projectName, params.alias, params.agentKind)}"`
+      : ""
   }.`;
   return `${header}\n\n${formatFullEnvelope(params.message, params.fromPeer, null)}`;
 }

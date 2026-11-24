@@ -11,11 +11,11 @@ Nuntia connects your Claude Code CLI and Claude Desktop Code sessions with Antig
 
 1. **Identify yourself & discover peers**:
    - Use your `session_id` from `[Nuntia Identity]` (or `NUNTIA_SESSION_ID`) with `agent_kind: "claude"`.
-   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It automatically discovers active Antigravity conversations, Codex threads, Claude sessions (CLI & Desktop), and T3 Code threads with `project_name`, `qualified_alias` (`@Project/alias`), `topic`, and `spawnable_projects`.
+   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It automatically discovers active Antigravity conversations, Codex threads, Claude sessions (CLI & Desktop), and T3 Code threads with `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`)), `topic`, and `spawnable_projects`.
    - Optionally assign a memorable handle with `nuntia_register(session_id="<your session id>", agent_kind="claude", alias="backend", role="...")`.
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
-   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@Project/alias`, unique `@alias`, `peer_id` like `claude:<uuid>`, `antigravity:<uuid>`, `codex:<uuid>`, or `t3code:<id>`), `subject`, `body` (exact verbatim text), and optional `attachments`.
+   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`); `agy:`/`t3:` shorthands work; legacy `@Project/alias` is rejected with a candidate list when several agents share the alias; unique `@alias`, `peer_id` like `claude:<uuid>`, `antigravity:<uuid>`, `codex:<uuid>`, or `t3code:<id>`), `subject`, `body` (exact verbatim text), and optional `attachments`.
    - **Group broadcast (`nuntia_broadcast`)**: target by `to: [...]`, `project`, `tag`, `agent_kind`, or `all: true` (plus optional `exclude`).
    - `delivery_mode`:
      - `"wake"` (default): actively wakes target (exited Claude via `claude -p --resume`; live Claude via `Stop` / `asyncRewake` / `UserPromptSubmit` hook without forking; Antigravity via Sidecar; Codex via `codex queue` / `exec resume`).

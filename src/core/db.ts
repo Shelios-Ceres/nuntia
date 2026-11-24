@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ensureNuntiaDirs } from "./paths.js";
 import { sha256Text } from "./envelope.js";
+import { formatQualifiedAlias, parseAgentAddress } from "./address.js";
 import {
   AGENT_KINDS,
   CLAUDE_PERMISSION_MODES,
@@ -28,6 +29,8 @@ import {
   type Thread,
   type UpsertPeerInput,
 } from "./types.js";
+
+export { formatQualifiedAlias, parseAgentAddress } from "./address.js";
 
 export function canonicalPeerId(agentKind: AgentKind, nativeId: string): string {
   return `${agentKind}:${nativeId}`;
@@ -85,9 +88,61 @@ export function deriveProjectName(
   return "global";
 }
 
-export function formatQualifiedAlias(projectName: string, alias: string): string {
-  const proj = projectName.trim() || "global";
-  return `${proj}/${alias}`;
+/**
+ * peers 表的唯一约束带 agent_kind：同一项目里不同 agent 可以用同一个别名，同一 agent 内仍然唯一。
+ *
+ * DDL 里那行注释不能删。0.1.x 的旧代码打开库时，靠 `sqlite_master.sql` 里有没有
+ * `UNIQUE(project_lower, alias_lower)` 这个子串判断要不要迁移；没有它，旧代码会把表迁回旧约束，
+ * 碰到跨 agent 的同名行还会直接报错。SQLite 会把注释原样存进 `sqlite_master.sql`。
+ */
+const PEERS_UNIQUE_CLAUSE = "UNIQUE(project_lower, agent_kind, alias_lower)";
+
+function peersTableDdl(tableName: string, ifNotExists: boolean): string {
+  return `
+      CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}${tableName} (
+        peer_id TEXT PRIMARY KEY,
+        agent_kind TEXT NOT NULL,
+        native_id TEXT NOT NULL,
+        project_name TEXT NOT NULL DEFAULT 'global',
+        project_lower TEXT NOT NULL DEFAULT 'global',
+        alias TEXT NOT NULL,
+        alias_lower TEXT NOT NULL,
+        topic TEXT,
+        role TEXT,
+        summary TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        workspace_path TEXT,
+        cwd TEXT,
+        model TEXT,
+        last_user_input TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        ${PEERS_UNIQUE_CLAUSE}
+        -- legacy-compat marker for nuntia <= 0.1.x, do not remove: UNIQUE(project_lower, alias_lower)
+      );`;
+}
+
+/**
+ * 跨 agent 同名的闸门：这个唯一索引在，就由数据库保证“项目内别名唯一”（和 0.1.x 一样）；
+ * 删掉它，不同 agent 才能用同一个别名。新建库和迁移时都会建上它，默认关闸。
+ * 用索引而不是开关：并发注册时也由数据库拒绝跨 agent 同名；库里已有同名时重建索引会失败，正好拦住“开过再关”。
+ */
+const PEERS_STRICT_ALIAS_INDEX = "idx_peers_project_alias_strict";
+const CREATE_PEERS_STRICT_ALIAS_INDEX = `CREATE UNIQUE INDEX IF NOT EXISTS ${PEERS_STRICT_ALIAS_INDEX} ON peers(project_lower, alias_lower);`;
+
+/** 0.1.x 及之后 peers 表的全部列。迁移遇到不认识的列就不动表，免得丢数据。 */
+const PEERS_KNOWN_COLUMNS = new Set([
+  "peer_id", "agent_kind", "native_id", "project_name", "project_lower", "alias", "alias_lower",
+  "topic", "role", "summary", "tags_json", "workspace_path", "cwd", "model", "last_user_input",
+  "status", "created_at", "last_seen_at", "metadata_json",
+]);
+
+function isSqliteBusy(err: unknown): boolean {
+  const e = err as { errcode?: number; message?: string } | null;
+  const code = typeof e?.errcode === "number" ? e.errcode & 0xff : -1;
+  return code === 5 || code === 6 || /database is locked|SQLITE_BUSY/i.test(String(e?.message ?? ""));
 }
 
 function deriveTopicFromInput(raw?: string | null): string | null {
@@ -128,9 +183,10 @@ export class NuntiaStore {
     fs.mkdirSync(this.blobsDir, { recursive: true });
 
     this.db = new DatabaseSync(this.dbPath);
+    // busy_timeout 要最先设：多个进程同时首次打开时，journal_mode 切换也要等锁
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.initSchema();
   }
@@ -141,28 +197,7 @@ export class NuntiaStore {
 
   private initSchema(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS peers (
-        peer_id TEXT PRIMARY KEY,
-        agent_kind TEXT NOT NULL,
-        native_id TEXT NOT NULL,
-        project_name TEXT NOT NULL DEFAULT 'global',
-        project_lower TEXT NOT NULL DEFAULT 'global',
-        alias TEXT NOT NULL,
-        alias_lower TEXT NOT NULL,
-        topic TEXT,
-        role TEXT,
-        summary TEXT,
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        workspace_path TEXT,
-        cwd TEXT,
-        model TEXT,
-        last_user_input TEXT,
-        status TEXT NOT NULL DEFAULT 'active',
-        created_at TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL,
-        metadata_json TEXT NOT NULL DEFAULT '{}',
-        UNIQUE(project_lower, alias_lower)
-      );
+      ${peersTableDdl("peers", true)}
 
       CREATE INDEX IF NOT EXISTS idx_peers_agent_native
         ON peers(agent_kind, native_id);
@@ -274,6 +309,7 @@ export class NuntiaStore {
     `);
 
     this.migratePeersTableIfNeeded();
+    this.ensureAliasGateIndexIfClosed();
     this.migrateSpawnRequestsIfNeeded();
 
     this.db.exec(`
@@ -285,51 +321,55 @@ export class NuntiaStore {
   }
 
   /**
-   * Migrates v0.1.0 peers tables (global UNIQUE on alias_lower, missing project_name/topic)
-   * to project-scoped UNIQUE(project_lower, alias_lower) without losing any rows.
+   * 把旧的 peers 表重建成当前结构，不丢行：
+   * - v0.1.0：别名全局唯一，没有 project_name、topic；
+   * - v0.1.x：UNIQUE(project_lower, alias_lower)，不同 agent 不能同名；
+   * - 当前：UNIQUE(project_lower, agent_kind, alias_lower)。
+   * 判断和读行都放在 BEGIN IMMEDIATE 之后，两个进程同时打开库时，后到的那个会看到已经迁好的表并直接退出。
    */
-  private migratePeersTableIfNeeded(): void {
+  private peersTableNeedsMigration(): boolean {
     const info = this.db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'peers'`)
       .get() as { sql?: string } | undefined;
     const ddl = info?.sql ?? "";
-    const needsMigration =
+    return (
       !ddl.includes("project_name") ||
       !ddl.includes("topic") ||
-      !ddl.includes("UNIQUE(project_lower, alias_lower)");
+      !ddl.includes(PEERS_UNIQUE_CLAUSE)
+    );
+  }
 
-    if (!needsMigration) return;
+  private migratePeersTableIfNeeded(): void {
+    if (!this.peersTableNeedsMigration()) return;
 
-    const existingRows = this.db
-      .prepare(`SELECT * FROM peers`)
-      .all() as Record<string, unknown>[];
+    const columns = (
+      this.db.prepare(`SELECT name FROM pragma_table_info('peers')`).all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    const unknown = columns.filter((c) => !PEERS_KNOWN_COLUMNS.has(c));
+    if (unknown.length > 0) {
+      // 不认识的列说明是更新或别处改过的表；不迁移，按旧约束继续用（关闸语义和旧表一致）
+      return;
+    }
 
-    this.db.exec("BEGIN IMMEDIATE;");
     try {
-      this.db.exec(`
-        CREATE TABLE peers_v2 (
-          peer_id TEXT PRIMARY KEY,
-          agent_kind TEXT NOT NULL,
-          native_id TEXT NOT NULL,
-          project_name TEXT NOT NULL DEFAULT 'global',
-          project_lower TEXT NOT NULL DEFAULT 'global',
-          alias TEXT NOT NULL,
-          alias_lower TEXT NOT NULL,
-          topic TEXT,
-          role TEXT,
-          summary TEXT,
-          tags_json TEXT NOT NULL DEFAULT '[]',
-          workspace_path TEXT,
-          cwd TEXT,
-          model TEXT,
-          last_user_input TEXT,
-          status TEXT NOT NULL DEFAULT 'active',
-          created_at TEXT NOT NULL,
-          last_seen_at TEXT NOT NULL,
-          metadata_json TEXT NOT NULL DEFAULT '{}',
-          UNIQUE(project_lower, alias_lower)
-        );
-      `);
+      this.db.exec("BEGIN IMMEDIATE;");
+    } catch (err) {
+      // 别的进程长时间持有写锁：这次先不迁移，下次打开再迁。旧表的语义和关闸时一致，不影响功能。
+      if (isSqliteBusy(err)) return;
+      throw err;
+    }
+    try {
+      if (!this.peersTableNeedsMigration()) {
+        this.db.exec("COMMIT;");
+        return;
+      }
+
+      const existingRows = this.db
+        .prepare(`SELECT * FROM peers`)
+        .all() as Record<string, unknown>[];
+
+      this.db.exec(`DROP TABLE IF EXISTS peers_v2;`);
+      this.db.exec(peersTableDdl("peers_v2", false));
 
       const insertStmt = this.db.prepare(`
         INSERT INTO peers_v2 (
@@ -387,9 +427,17 @@ export class NuntiaStore {
         CREATE INDEX IF NOT EXISTS idx_peers_last_seen
           ON peers(last_seen_at DESC);
       `);
+      // 迁移后默认关闸：旧表本来就是项目内唯一，这里一定建得上
+      this.db.exec(CREATE_PEERS_STRICT_ALIAS_INDEX);
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      if ((this.db as { isTransaction?: boolean }).isTransaction !== false) {
+        try {
+          this.db.exec("ROLLBACK;");
+        } catch {
+          // SQLite 已经自动回滚时 ROLLBACK 会报错，保留原始错误
+        }
+      }
       throw err;
     }
   }
@@ -412,13 +460,14 @@ export class NuntiaStore {
   private rowToPeer(row: Record<string, unknown>): Peer {
     const projectName = String(row.project_name || "global");
     const alias = String(row.alias);
+    const agentKind = String(row.agent_kind) as AgentKind;
     return {
       peer_id: String(row.peer_id),
-      agent_kind: String(row.agent_kind) as AgentKind,
+      agent_kind: agentKind,
       native_id: String(row.native_id),
       project_name: projectName,
       alias,
-      qualified_alias: formatQualifiedAlias(projectName, alias),
+      qualified_alias: formatQualifiedAlias(projectName, alias, agentKind),
       topic: row.topic == null ? null : String(row.topic),
       role: row.role == null ? null : String(row.role),
       summary: row.summary == null ? null : String(row.summary),
@@ -462,8 +511,144 @@ export class NuntiaStore {
     };
   }
 
+  /**
+   * 闸门状态只认显式记录：nuntia_meta 里 agent_scoped_aliases = 'on'，并且 peers 表已经是新结构。
+   * 其余情况（新库、刚迁移、迁移被跳过、建索引被打断）一律算关着。nuntia_meta 只在开关闸时才建，打开库不需要写锁。
+   */
+  isAgentScopedAliasesEnabled(): boolean {
+    if (this.peersTableNeedsMigration()) return false;
+    const hasMeta = this.db
+      .prepare(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'nuntia_meta'`)
+      .get();
+    if (!hasMeta) return false;
+    const row = this.db
+      .prepare(`SELECT value FROM nuntia_meta WHERE key = 'agent_scoped_aliases'`)
+      .get() as { value?: string } | undefined;
+    return row?.value === "on";
+  }
+
+  /**
+   * 关闸时，保证项目内唯一的索引存在，由数据库兜底拒绝跨 agent 同名（包括并发注册的竞态）。
+   * 每次打开库都检查：索引已在时 CREATE ... IF NOT EXISTS 不写库。
+   * 建不上（库里已有同名，或拿不到写锁）就先跳过：应用层仍按项目内唯一判重，下次打开再试。
+   */
+  private ensureAliasGateIndexIfClosed(): void {
+    if (this.peersTableNeedsMigration() || this.isAgentScopedAliasesEnabled()) return;
+    try {
+      this.db.exec(CREATE_PEERS_STRICT_ALIAS_INDEX);
+    } catch {
+      // 见上
+    }
+  }
+
+  private writeAliasGateFlag(value: "on" | "off"): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS nuntia_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );`);
+    this.db
+      .prepare(
+        `INSERT INTO nuntia_meta (key, value, updated_at) VALUES ('agent_scoped_aliases', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(value, nowIso());
+  }
+
+  /**
+   * 开闸：记下 on 并删掉项目内唯一的索引。关闸：库里有跨 agent 同名时拒绝并列出同名组，否则重建索引、记下 off。
+   * 只能在所有宿主都升级并重启之后开闸（CLI 会先检查已安装的副本）。
+   */
+  setAgentScopedAliasesEnabled(enabled: boolean): void {
+    if (enabled && this.peersTableNeedsMigration()) {
+      throw new Error(
+        "The peers table has not been migrated to agent-scoped aliases yet (another process held the lock, or the table has unknown columns). Reopen Nuntia and retry.",
+      );
+    }
+    if (!enabled) {
+      const dups = this.db
+        .prepare(
+          `SELECT project_name, alias, group_concat(peer_id, ', ') AS peers FROM peers
+           GROUP BY project_lower, alias_lower HAVING COUNT(*) > 1`,
+        )
+        .all() as Array<{ project_name: string; alias: string; peers: string }>;
+      if (dups.length > 0) {
+        throw new Error(
+          `Cannot turn agent-scoped aliases off: these peers share an alias within a project. Rename them first: ${dups
+            .map((d) => `${d.project_name}/${d.alias} -> ${d.peers}`)
+            .join("; ")}`,
+        );
+      }
+    }
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      if (enabled) {
+        this.writeAliasGateFlag("on");
+        this.db.exec(`DROP INDEX IF EXISTS ${PEERS_STRICT_ALIAS_INDEX};`);
+      } else {
+        if (!this.peersTableNeedsMigration()) this.db.exec(CREATE_PEERS_STRICT_ALIAS_INDEX);
+        this.writeAliasGateFlag("off");
+      }
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // 已自动回滚
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * 只做精确匹配的地址解析，给“确认身份”的入口用（注册、识别发件人）：
+   * 前缀匹配在这里会把别人的记录认成自己，进而被改写。
+   */
+  resolveAddressExact(address: string): Peer | null {
+    const addressed = parseAgentAddress(address);
+    if (!addressed) return null;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower = ?`,
+      )
+      .all(
+        addressed.project.toLowerCase(),
+        addressed.agent_kind,
+        addressed.alias.toLowerCase(),
+      ) as Record<string, unknown>[];
+    if (rows.length !== 1) return null;
+    const peer = this.rowToPeer(rows[0]);
+    if (peer.agent_kind === "t3code") return peer;
+    return this.resolveOwnerPeerForProvider(peer.native_id, peer.agent_kind) ?? peer;
+  }
+
+  /**
+   * 找出项目里占用这个别名的 peer。闸门开着时只看同一 agent；关着时看整个项目。
+   */
+  private findAliasHolder(
+    projectLower: string,
+    agentKind: AgentKind,
+    aliasLower: string,
+    excludePeerId?: string,
+  ): Record<string, unknown> | undefined {
+    const rows = (
+      this.isAgentScopedAliasesEnabled()
+        ? this.db
+            .prepare(
+              `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower = ?`,
+            )
+            .all(projectLower, agentKind, aliasLower)
+        : this.db
+            .prepare(`SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ?`)
+            .all(projectLower, aliasLower)
+    ) as Record<string, unknown>[];
+    return rows.find((r) => String(r.peer_id) !== excludePeerId);
+  }
+
   private allocateUniqueAliasInProject(
     projectName: string,
+    agentKind: AgentKind,
     base: string,
     excludePeerId?: string,
   ): string {
@@ -471,16 +656,9 @@ export class NuntiaStore {
     const projectLower = projectName.toLowerCase();
     let suffix = 1;
 
-    const checkStmt = this.db.prepare(
-      `SELECT peer_id FROM peers WHERE project_lower = ? AND alias_lower = ?`,
-    );
-
     while (true) {
       const candidate = `${cleanBase}-${suffix}`;
-      const existing = checkStmt.get(projectLower, candidate.toLowerCase()) as
-        | { peer_id: string }
-        | undefined;
-      if (!existing || existing.peer_id === excludePeerId) {
+      if (!this.findAliasHolder(projectLower, agentKind, candidate.toLowerCase(), excludePeerId)) {
         return candidate;
       }
       suffix += 1;
@@ -491,6 +669,11 @@ export class NuntiaStore {
     if (!isAgentKind(input.agent_kind)) {
       throw new Error(
         `Invalid agent_kind "${String(input.agent_kind)}". Must be one of: ${AGENT_KINDS.join(", ")}.`,
+      );
+    }
+    if (input.native_id.includes("/")) {
+      throw new Error(
+        `"${input.native_id}" is not a conversation/session ID (IDs never contain "/"). If this is an address like "@<agent>:<project>/<alias>", pass your own session_id / peer_id instead.`,
       );
     }
     const peerId = canonicalPeerId(input.agent_kind, input.native_id);
@@ -513,9 +696,21 @@ export class NuntiaStore {
       projectName = deriveProjectName(workspacePath, cwd, null);
     }
 
-    // If user passed "Project/alias" into alias, split cleanly!
+    // If user passed "Project/alias" (or "agent:Project/alias") into alias, split cleanly!
     let requestedAlias = input.alias?.trim();
-    if (requestedAlias && requestedAlias.includes("/")) {
+    const addressed =
+      requestedAlias && !input.alias_literal ? parseAgentAddress(requestedAlias) : null;
+    if (addressed) {
+      if (addressed.agent_kind !== input.agent_kind) {
+        throw new Error(
+          `Alias "${requestedAlias}" names agent "${addressed.agent_kind}", but this peer is "${input.agent_kind}". Pass a plain alias or "${input.agent_kind}:<project>/<alias>".`,
+        );
+      }
+      if (!input.project_name) {
+        projectName = deriveProjectName(workspacePath, cwd, addressed.project);
+      }
+      requestedAlias = addressed.alias;
+    } else if (requestedAlias && !input.alias_literal && requestedAlias.includes("/")) {
       const stripped = requestedAlias.replace(/^@+/, "");
       const slashIdx = stripped.indexOf("/");
       const maybeProject = stripped.slice(0, slashIdx).trim();
@@ -533,31 +728,30 @@ export class NuntiaStore {
     let resolvedAlias: string;
     if (requestedAlias && requestedAlias.length > 0) {
       const cleanRequested = sanitizeSegment(requestedAlias);
-      const conflict = this.db
-        .prepare(
-          `SELECT peer_id, project_name, alias FROM peers WHERE project_lower = ? AND alias_lower = ?`,
-        )
-        .get(projectLower, cleanRequested.toLowerCase()) as
-        | { peer_id: string; project_name: string; alias: string }
-        | undefined;
-      if (conflict && conflict.peer_id !== peerId) {
+      const conflict = this.findAliasHolder(
+        projectLower,
+        input.agent_kind,
+        cleanRequested.toLowerCase(),
+        peerId,
+      );
+      if (conflict) {
         throw new Error(
-          `Alias "@${projectName}/${cleanRequested}" is already taken in project "${projectName}" by peer "${conflict.peer_id}". Choose another alias.`,
+          `Alias "@${formatQualifiedAlias(projectName, cleanRequested, input.agent_kind)}" is already taken in project "${projectName}" by ${String(conflict.agent_kind)} peer "${String(conflict.peer_id)}". Choose another alias.`,
         );
       }
       resolvedAlias = cleanRequested;
     } else if (existing) {
       // Ensure existing alias doesn't collide if project_name just moved from "global" -> real project
-      const conflict = this.db
-        .prepare(
-          `SELECT peer_id FROM peers WHERE project_lower = ? AND alias_lower = ?`,
-        )
-        .get(projectLower, existing.alias.toLowerCase()) as
-        | { peer_id: string }
-        | undefined;
-      if (conflict && conflict.peer_id !== peerId) {
+      const conflict = this.findAliasHolder(
+        projectLower,
+        input.agent_kind,
+        existing.alias.toLowerCase(),
+        peerId,
+      );
+      if (conflict) {
         resolvedAlias = this.allocateUniqueAliasInProject(
           projectName,
+          input.agent_kind,
           existing.alias,
           peerId,
         );
@@ -567,6 +761,7 @@ export class NuntiaStore {
     } else {
       resolvedAlias = this.allocateUniqueAliasInProject(
         projectName,
+        input.agent_kind,
         defaultAliasBase(input.agent_kind),
         peerId,
       );
@@ -723,15 +918,69 @@ export class NuntiaStore {
       return owner ?? peer;
     };
 
-    // 1. Exact canonical peer_id (also promotes hosted provider IDs to their owning T3 Code peer)
+    // 托管去重：T3 Code 托管的 provider peer 会提升成它的 T3 owner；提升后是同一个 peer 的只算一个候选。
+    // 去重后正好一个就投给它，多于一个就报错并列出候选，不乱投。
+    const pickUnique = (
+      rows: Record<string, unknown>[],
+      ambiguityMessage: (candidates: string) => string,
+    ): Peer | null => {
+      if (rows.length === 0) return null;
+      const byPeerId = new Map<string, Peer>();
+      for (const r of rows) {
+        const promoted = promoteIfHosted(this.rowToPeer(r));
+        if (promoted && !byPeerId.has(promoted.peer_id)) {
+          byPeerId.set(promoted.peer_id, promoted);
+        }
+      }
+      if (byPeerId.size === 1) return [...byPeerId.values()][0];
+      if (byPeerId.size === 0) return null;
+      throw new Error(ambiguityMessage(this.formatCandidateList(rows)));
+    };
+
+    // 1. Agent-qualified address (e.g. "claude:my-app/reviewer", "@agy:backend/lead").
+    //    放在 peer_id 之前：新地址和 peer_id 都是 "<agent>:..." 的形状，但 peer_id 永远不含 "/"。
+    const addressed = parseAgentAddress(stripped);
+    if (addressed) {
+      const proj = addressed.project.toLowerCase();
+      const alias = addressed.alias.toLowerCase();
+      const exact = this.db
+        .prepare(
+          `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower = ?`,
+        )
+        .all(proj, addressed.agent_kind, alias) as Record<string, unknown>[];
+      const exactPeer = pickUnique(
+        exact,
+        (c) => `Ambiguous target "${query}": ${c}. Use the full peer_id.`,
+      );
+      if (exactPeer) return exactPeer;
+
+      // Unique prefix match within that project and agent
+      if (alias.length >= 2) {
+        const prefixRows = this.db
+          .prepare(
+            `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower LIKE ? ORDER BY last_seen_at DESC`,
+          )
+          .all(proj, addressed.agent_kind, `${alias}%`) as Record<string, unknown>[];
+        const prefixPeer = pickUnique(
+          prefixRows,
+          (c) =>
+            `Ambiguous target "${query}" among ${addressed.agent_kind} peers in project "${addressed.project}": ${c}.`,
+        );
+        if (prefixPeer) return prefixPeer;
+      }
+      return null;
+    }
+
+    // 2. Exact canonical peer_id (also promotes hosted provider IDs to their owning T3 Code peer)
     const byId = this.getPeerById(stripped);
     if (byId) return promoteIfHosted(byId);
 
-    // 1b. Direct provider binding lookup (even if underlying provider wasn't registered as standalone peer)
+    // 2b. Direct provider binding lookup (even if underlying provider wasn't registered as standalone peer)
     const boundOwner = this.resolveOwnerPeerForProvider(stripped);
     if (boundOwner) return boundOwner;
 
-    // 2. Scoped project/alias (e.g. "my-app/reviewer" or "@backend/agy-1")
+    // 3. Legacy scoped project/alias without agent (e.g. "my-app/reviewer" or "@backend/agy-1").
+    //    Different agents may share an alias in one project; if so, refuse and list candidates.
     if (stripped.includes("/")) {
       const slashIdx = stripped.indexOf("/");
       const proj = stripped.slice(0, slashIdx).trim().toLowerCase();
@@ -739,10 +988,15 @@ export class NuntiaStore {
       if (proj && alias) {
         const exactScoped = this.db
           .prepare(
-            `SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ?`,
+            `SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ? ORDER BY last_seen_at DESC`,
           )
-          .get(proj, alias) as Record<string, unknown> | undefined;
-        if (exactScoped) return promoteIfHosted(this.rowToPeer(exactScoped));
+          .all(proj, alias) as Record<string, unknown>[];
+        const exactPeer = pickUnique(
+          exactScoped,
+          (c) =>
+            `Ambiguous target "${query}": several agents in project "${proj}" use this alias: ${c}. Use "@<agent>:<project>/<alias>" or the full peer_id.`,
+        );
+        if (exactPeer) return exactPeer;
 
         // Unique prefix match within that project
         if (alias.length >= 2) {
@@ -751,14 +1005,11 @@ export class NuntiaStore {
               `SELECT * FROM peers WHERE project_lower = ? AND alias_lower LIKE ? ORDER BY last_seen_at DESC`,
             )
             .all(proj, `${alias}%`) as Record<string, unknown>[];
-          if (scopedPrefix.length === 1) {
-            return promoteIfHosted(this.rowToPeer(scopedPrefix[0]));
-          }
-          if (scopedPrefix.length > 1) {
-            throw new Error(
-              `Ambiguous target "${query}" in project "${proj}": ${this.formatCandidateList(scopedPrefix)}.`,
-            );
-          }
+          const prefixPeer = pickUnique(
+            scopedPrefix,
+            (c) => `Ambiguous target "${query}" in project "${proj}": ${c}.`,
+          );
+          if (prefixPeer) return prefixPeer;
         }
         return null;
       }
@@ -766,22 +1017,22 @@ export class NuntiaStore {
 
     const hostedIds = this.listHostedProviderPeerIds();
 
-    // 3. Exact unscoped alias across projects (filter out hosted duplicates first)
+    // 4. Exact unscoped alias across projects and agents (filter out hosted duplicates first)
     const byAliasAll = this.db
       .prepare(
         `SELECT * FROM peers WHERE alias_lower = ? ORDER BY last_seen_at DESC`,
       )
       .all(stripped.toLowerCase()) as Record<string, unknown>[];
+    // 先滤掉被 T3 托管的 provider 行（它们在 list_peers 里也看不到）；只剩托管行时再提升成 owner 去重。
     const byAlias = byAliasAll.filter((r) => !hostedIds.has(String(r.peer_id)));
-    if (byAlias.length === 1) return this.rowToPeer(byAlias[0]);
-    if (byAlias.length > 1) {
-      throw new Error(
-        `Ambiguous alias "@${stripped}" exists in multiple projects: ${this.formatCandidateList(byAlias)}. Use "@<project>/${stripped}" or full peer_id to address accurately.`,
-      );
-    }
-    if (byAliasAll.length === 1) return promoteIfHosted(this.rowToPeer(byAliasAll[0]));
+    const aliasPeer = pickUnique(
+      byAlias.length > 0 ? byAlias : byAliasAll,
+      (c) =>
+        `Ambiguous alias "@${stripped}" matches several peers: ${c}. Use "@<agent>:<project>/${stripped}" or the full peer_id to address accurately.`,
+    );
+    if (aliasPeer) return aliasPeer;
 
-    // 4. Exact native_id
+    // 5. Exact native_id
     const byNative = this.db
       .prepare(
         `SELECT * FROM peers WHERE native_id = ? ORDER BY last_seen_at DESC`,
@@ -794,7 +1045,7 @@ export class NuntiaStore {
       );
     }
 
-    // 5. Unique prefix match on native_id or alias (minimum 4 chars)
+    // 6. Unique prefix match on native_id or alias (minimum 4 chars)
     if (stripped.length >= 4) {
       const prefixAll = this.db
         .prepare(
@@ -805,7 +1056,7 @@ export class NuntiaStore {
       if (prefixRows.length === 1) return this.rowToPeer(prefixRows[0]);
       if (prefixRows.length > 1) {
         throw new Error(
-          `Ambiguous target "${query}" matches multiple peers: ${this.formatCandidateList(prefixRows)}. Specify "@<project>/<alias>" or full peer_id.`,
+          `Ambiguous target "${query}" matches multiple peers: ${this.formatCandidateList(prefixRows)}. Specify "@<agent>:<project>/<alias>" or the full peer_id.`,
         );
       }
       if (prefixAll.length === 1) return promoteIfHosted(this.rowToPeer(prefixAll[0]));
@@ -1171,15 +1422,17 @@ export class NuntiaStore {
     }));
   }
 
-  isAliasTakenInProject(projectName: string, alias: string): Peer | null {
+  isAliasTakenInProject(
+    projectName: string,
+    alias: string,
+    agentKind: AgentKind,
+  ): Peer | null {
     const cleanAlias = sanitizeSegment(alias);
-    const row = this.db
-      .prepare(
-        `SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ?`,
-      )
-      .get(projectName.toLowerCase(), cleanAlias.toLowerCase()) as
-      | Record<string, unknown>
-      | undefined;
+    const row = this.findAliasHolder(
+      projectName.toLowerCase(),
+      agentKind,
+      cleanAlias.toLowerCase(),
+    );
     return row ? this.rowToPeer(row) : null;
   }
 
@@ -1464,6 +1717,11 @@ export class NuntiaStore {
   ): PeerBinding {
     const kind = providerKind.trim().toLowerCase();
     const nativeId = providerNativeId.trim();
+    if (nativeId.includes("/")) {
+      throw new Error(
+        `"${nativeId}" is not a provider conversation ID (IDs never contain "/").`,
+      );
+    }
     const now = nowIso();
     this.db
       .prepare(

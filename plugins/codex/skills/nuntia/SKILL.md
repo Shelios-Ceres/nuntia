@@ -11,11 +11,11 @@ Nuntia connects your Codex threads with other Codex threads and Antigravity conv
 
 1. **Identify yourself & discover peers**:
    - Use your `session_id` from `[Nuntia Identity]` (or `CODEX_THREAD_ID`) with `agent_kind: "codex"`.
-   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It automatically discovers active Antigravity conversations and recent Codex threads with their real UI titles, `project_name`, `qualified_alias` (`@Project/alias`), `topic`, and `spawnable_projects`.
+   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It automatically discovers active Antigravity conversations and recent Codex threads with their real UI titles, `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`)), `topic`, and `spawnable_projects`.
    - Optionally give your thread a memorable handle with `nuntia_register(session_id="<your thread id>", agent_kind="codex", alias="backend", role="...")`.
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
-   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@Project/alias`, unique `@alias`, `peer_id` like `antigravity:<uuid>` or `codex:<uuid>`), `subject`, `body` (exact verbatim text), and optional `attachments` (file paths, line ranges, diffs, URLs).
+   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`); `agy:`/`t3:` shorthands work; legacy `@Project/alias` is rejected with a candidate list when several agents share the alias; unique `@alias`, `peer_id` like `antigravity:<uuid>` or `codex:<uuid>`), `subject`, `body` (exact verbatim text), and optional `attachments` (file paths, line ranges, diffs, URLs).
    - **Group broadcast (`nuntia_broadcast`)**: target by `to: [...]`, `project`, `tag`, `agent_kind`, or `all: true` (plus optional `exclude`).
    - `delivery_mode`:
      - `"wake"` (default): actively wakes target (Codex via `codex queue` / `exec resume`; Antigravity via `Nuntia Dispatcher` Sidecar + `agentapi`).

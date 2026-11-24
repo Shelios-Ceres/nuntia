@@ -590,6 +590,7 @@ export class CodexAdapter implements AgentAdapter {
     }
 
     const promptText = formatSpawnPromptFull({
+      agentKind: "codex",
       message: params.message,
       fromPeer: params.fromPeer,
       projectName: params.project_name,

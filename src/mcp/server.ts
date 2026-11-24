@@ -205,7 +205,7 @@ async function main() {
 
   server.tool(
     "nuntia_register",
-    "Register or update the current conversation's alias, project_name, topic, role, summary, or tags so other conversations/agents can address it accurately as @<project>/<alias>.",
+    "Register or update the current conversation's alias, project_name, topic, role, summary, or tags so other conversations/agents can address it accurately as @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer). Aliases are unique within a project; once an operator enables agent-scoped aliases ('nuntia aliases agent-scoped on'), different agents may share one.",
     {
       session_id: z
         .string()
@@ -219,7 +219,7 @@ async function main() {
       alias: z
         .string()
         .optional()
-        .describe("Short handle unique within the project (e.g. 'backend', 'reviewer', or 'my-app/reviewer')."),
+        .describe("Short handle, unique among this agent's conversations in the project (e.g. 'backend', 'reviewer', 'my-app/reviewer', or 'claude:my-app/reviewer')."),
       topic: z
         .string()
         .optional()
@@ -268,7 +268,7 @@ async function main() {
 
   server.tool(
     "nuntia_list_peers",
-    "List registered conversations/sessions across agents with project_name, qualified_alias (@Project/alias), topic (first prompt), workspace_path, status, and last activity.",
+    "List registered conversations/sessions across agents with project_name, qualified_alias (@<agent>:<project>/<alias>, e.g. @claude:my-app/reviewer), topic (first prompt), workspace_path, status, and last activity.",
     {
       agent_kind: AgentKindSchema.optional().describe("Filter by agent kind."),
       project: z
@@ -351,7 +351,7 @@ async function main() {
       to: z
         .string()
         .describe(
-          "Target peer: @alias, alias, canonical peer_id (antigravity:<uuid>), or unique native_id/prefix.",
+          "Target peer: @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer; agy/t3 shorthands accepted), legacy @<project>/<alias> (rejected with a candidate list if several agents share it), unique @alias, canonical peer_id (antigravity:<uuid>), or unique native_id/prefix.",
         ),
       subject: z.string().optional().describe("Concise subject line."),
       body: z
@@ -615,7 +615,7 @@ async function main() {
       alias: z
         .string()
         .optional()
-        .describe("Optional short alias to assign to the newly spawned conversation (unique within target project)."),
+        .describe("Optional short alias to assign to the newly spawned conversation (unique among that agent's conversations in the target project)."),
       role: z.string().optional().describe("Optional role description for the new conversation."),
       tags: z.array(z.string()).optional().describe("Optional tags for the new conversation."),
       title: z

@@ -262,6 +262,7 @@ export class AntigravityAdapter implements AgentAdapter {
           alias: params.alias,
         })
       : formatSpawnPromptFull({
+          agentKind: "antigravity",
           message: params.message,
           fromPeer: params.fromPeer,
           projectName: params.project_name,

@@ -471,6 +471,7 @@ export class T3CodeAdapter implements AgentAdapter {
     }
 
     const promptText = formatSpawnPromptFull({
+      agentKind: "t3code",
       message: params.message,
       fromPeer: params.fromPeer,
       projectName: params.project_name,

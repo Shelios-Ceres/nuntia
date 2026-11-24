@@ -63,6 +63,33 @@ function parseArgs(argv: string[]): {
   return { command, positionals, flags };
 }
 
+/**
+ * 开闸前检查各宿主已安装的副本是不是新版本（看打包后的代码里有没有闸门索引名）。
+ * T3 Code 的副本分散在各个 profile 里，这里不查，需要人工确认。
+ */
+function findStaleInstalledCopies(): string[] {
+  const home = os.homedir();
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+  const codexHome = process.env.CODEX_HOME?.trim() || path.join(home, ".codex");
+  const copies = [
+    path.join(claudeDir, "nuntia", "dist"),
+    path.join(codexHome, "nuntia", "dist"),
+    path.join(home, ".gemini", "config", "plugins", "nuntia", "dist"),
+  ];
+  const stale: string[] = [];
+  for (const dir of copies) {
+    if (!fs.existsSync(dir)) continue;
+    const hasGate = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith(".mjs"))
+      .some((name) =>
+        fs.readFileSync(path.join(dir, name), "utf8").includes("idx_peers_project_alias_strict"),
+      );
+    if (!hasGate) stale.push(dir);
+  }
+  return stale;
+}
+
 function printHelp(): void {
   console.log(`Nuntia (青鸟 · agent-relay) CLI v0.1.0
 
@@ -83,7 +110,16 @@ Usage:
   nuntia ack <msg_id> [--note text]
   nuntia flush [--agent antigravity]
   nuntia watch-dispatch [--agent antigravity] [--interval 400]
+  nuntia aliases agent-scoped [on [--force]|off|status]
   nuntia doctor
+
+Addresses: @<agent>:<project>/<alias> (e.g. @claude:Nuntia/Nuntia-Lead; agy/t3 shorthands accepted).
+"aliases agent-scoped on" lets different agents share an alias in one project. Turn it on only after
+every host (Claude, Antigravity, Codex, T3 Code) runs this version; older builds would silently rename
+or misroute same-named peers. "on" checks the Claude, Codex and Antigravity copies first;
+T3 Code copies are not checked, and neither are processes still running old code: restart every
+host (and its MCP server / dispatcher) after reinstalling. Addresses in the new format are emitted by
+upgraded hosts regardless of this gate, so upgrade all hosts together.
 `);
 }
 
@@ -301,6 +337,34 @@ async function main(): Promise<void> {
 
   const relay = new NuntiaRelay();
   try {
+    if (command === "aliases") {
+      const sub = positionals[0];
+      // "--force on" 会被参数解析当成 force 的值，这里把它还原成动作
+      const action = positionals[1] ?? (typeof flags.force === "string" ? flags.force : "status");
+      if (sub !== "agent-scoped" || !["on", "off", "status"].includes(action)) {
+        throw new Error('Usage: nuntia aliases agent-scoped [on|off|status]');
+      }
+      if (action === "on" && !flags.force) {
+        const stale = findStaleInstalledCopies();
+        if (stale.length > 0) {
+          throw new Error(
+            `These installed Nuntia copies predate agent-scoped aliases; reinstall them first (npm run install:all), restart their hosts, then retry. Use --force to skip this check.\n  ${stale.join("\n  ")}`,
+          );
+        }
+      }
+      if (action !== "status") {
+        relay.store.setAgentScopedAliasesEnabled(action === "on");
+      }
+      console.log(
+        JSON.stringify(
+          { agent_scoped_aliases: relay.store.isAgentScopedAliasesEnabled() ? "on" : "off" },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
     if (command === "peers") {
       const agentFilter =
         typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined;

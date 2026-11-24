@@ -10,11 +10,11 @@ Nuntia delivers lossless, attributed messages across conversations and wakes up 
 ## Core Workflow
 
 1. **Discover active peers**:
-   - Call `nuntia_list_peers` (filter by `project`, `workspace_contains`, `agent_kind`, or `query`). Each peer shows `project_name`, `qualified_alias` (`@Project/alias`), `topic` (first user prompt), `workspace_path`, and `last_user_input`.
+   - Call `nuntia_list_peers` (filter by `project`, `workspace_contains`, `agent_kind`, or `query`). Each peer shows `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`)), `topic` (first user prompt), `workspace_path`, and `last_user_input`.
    - Optionally give the current conversation a memorable handle with `nuntia_register(session_id="<your Conversation ID>", alias="architect", topic="...", role="...")`. Different projects may reuse the same short alias (e.g. `frontend/reviewer` and `backend/reviewer`).
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
-   - **Single target (`nuntia_send`)**: pass `session_id` (your Conversation ID), `to` (`@Project/alias`, unique `@alias`, `peer_id`, or unique ID prefix), and `body` (exact verbatim text). If an unscoped `@alias` exists in multiple projects, Nuntia rejects ambiguity and asks for `@Project/alias`.
+   - **Single target (`nuntia_send`)**: pass `session_id` (your Conversation ID), `to` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`); `agy:`/`t3:` shorthands work; legacy `@Project/alias`, unique `@alias`, `peer_id`, or unique ID prefix), and `body` (exact verbatim text). Different agents may share an alias in one project; if a legacy `@Project/alias` or unscoped `@alias` matches several peers, Nuntia rejects it and lists candidates — resend with the full `@<agent>:<project>/<alias>`.
    - **Group broadcast (`nuntia_broadcast`)**: pass `session_id`, `body`, and one or more target selectors: `to: ["@a", "@b"]`, `project: "Nuntia"`, `tag: "dev"`, or `all: true` (plus optional `exclude` / `agent_kind`). Sender is automatically excluded, recipients are deduplicated, all share one `thread_id`, and each recipient gets an independent `msg_id` and silent ACK.
    - Recommended: `subject` (concise title) and `attachments` (exact file paths, line ranges, URLs, diffs).
    - `delivery_mode`:

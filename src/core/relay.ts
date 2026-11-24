@@ -14,7 +14,9 @@ import { AdapterRegistry } from "../adapters/registry.js";
 import {
   canonicalPeerId,
   deriveProjectName,
+  formatQualifiedAlias,
   NuntiaStore,
+  parseAgentAddress,
   parseCanonicalPeerId,
 } from "./db.js";
 import { isDispatcherAlive } from "./dispatcher.js";
@@ -79,6 +81,18 @@ export class NuntiaRelay {
       throw new Error(
         "Missing session_id / peer_id. Pass your current conversation ID so Nuntia can accurately identify the peer.",
       );
+    }
+
+    // 0. 新地址 "<agent>:<项目>/<别名>" 和 peer_id 形状相同，不能当 peer_id 解析，否则会注册出幽灵 peer。
+    //    已注册的地址解析成对应的 peer；没注册的直接报错。
+    if (parseAgentAddress(sid)) {
+      const addressedPeer = this.store.resolveAddressExact(sid);
+      if (!addressedPeer) {
+        throw new Error(
+          `"${sessionOrPeerId}" is an address, not a session ID, and no registered peer has it. Pass your own conversation/session ID or peer_id.`,
+        );
+      }
+      return { agent_kind: addressedPeer.agent_kind, native_id: addressedPeer.native_id };
     }
 
     const parsed = parseCanonicalPeerId(sid);
@@ -146,6 +160,16 @@ export class NuntiaRelay {
     if (!trimmed) {
       throw new Error(
         "Missing session_id / peer_id. Pass your current conversation ID so Nuntia can accurately identify the sender.",
+      );
+    }
+
+    // 新地址 "<agent>:<项目>/<别名>" 只按精确匹配认人，并且排在 T3 托管和 peer_id 逻辑之前：
+    // 否则会被写成 provider binding，或按 peer_id 自动注册出幽灵 peer。
+    if (parseAgentAddress(trimmed)) {
+      const addressedPeer = this.store.resolveAddressExact(trimmed);
+      if (addressedPeer) return addressedPeer;
+      throw new Error(
+        `Sender "${trimmed}" is an address, not a session ID, and no registered peer has exactly that address. Pass your own conversation/session ID or peer_id.`,
       );
     }
 
@@ -310,7 +334,7 @@ export class NuntiaRelay {
       native_id: message.from_peer_id,
       project_name: "global",
       alias: message.from_peer_id,
-      qualified_alias: `global/${message.from_peer_id}`,
+      qualified_alias: formatQualifiedAlias("global", message.from_peer_id, "custom"),
       topic: null,
       role: null,
       summary: null,
@@ -327,7 +351,9 @@ export class NuntiaRelay {
 
     const adapter = this.adapters.get(toPeer.agent_kind);
     if (!adapter || !(await adapter.canPush(toPeer))) {
-      const msg = `No active push adapter available for agent_kind="${toPeer.agent_kind}". Message persisted in mailbox for Hook/MCP pickup.`;
+      const msg =
+        (adapter ? adapter.describeDeferral?.(toPeer) : null) ??
+        `No active push adapter available for agent_kind="${toPeer.agent_kind}". Message persisted in mailbox for Hook/MCP pickup.`;
       this.store.appendDeliveryLog(message.msg_id, "mailbox", "queued", msg);
       return {
         message: this.store.getMessageById(message.msg_id)!,
@@ -635,7 +661,7 @@ export class NuntiaRelay {
       // and the UI name is short/clean & unused in that project.
       let initialAlias: string | undefined;
       if (!existing && thread.name && thread.name.length <= 40) {
-        const conflict = this.store.isAliasTakenInProject(projectName, thread.name);
+        const conflict = this.store.isAliasTakenInProject(projectName, thread.name, "codex");
         if (!conflict) {
           initialAlias = thread.name;
         }
@@ -649,6 +675,7 @@ export class NuntiaRelay {
         native_id: thread.id,
         project_name: existing?.project_name ?? projectName,
         alias: initialAlias,
+        alias_literal: true,
         topic: existing?.topic ? undefined : derivedTopic,
         workspace_path: cwd ?? existing?.workspace_path ?? null,
         cwd: cwd ?? existing?.cwd ?? null,
@@ -697,7 +724,7 @@ export class NuntiaRelay {
 
       let initialAlias: string | undefined;
       if (!existing && session.name && session.name.length <= 40) {
-        const conflict = this.store.isAliasTakenInProject(projectName, session.name);
+        const conflict = this.store.isAliasTakenInProject(projectName, session.name, "claude");
         if (!conflict) {
           initialAlias = session.name;
         }
@@ -717,6 +744,7 @@ export class NuntiaRelay {
         native_id: session.id,
         project_name: existing?.project_name ?? projectName,
         alias: initialAlias,
+        alias_literal: true,
         topic: existing?.topic ? undefined : derivedTopic,
         workspace_path: cwd ?? existing?.workspace_path ?? null,
         cwd: cwd ?? existing?.cwd ?? null,
@@ -784,7 +812,7 @@ export class NuntiaRelay {
 
       let initialAlias: string | undefined;
       if (!existing && t.title && t.title.length <= 40) {
-        const conflict = this.store.isAliasTakenInProject(projectName, t.title);
+        const conflict = this.store.isAliasTakenInProject(projectName, t.title, "t3code");
         if (!conflict) {
           initialAlias = t.title;
         }
@@ -795,6 +823,7 @@ export class NuntiaRelay {
         native_id: t.thread_id,
         project_name: existing?.project_name ?? projectName,
         alias: initialAlias,
+        alias_literal: true,
         topic: existing?.topic ? undefined : (t.title ?? undefined),
         workspace_path: t.workspace_root ?? existing?.workspace_path ?? null,
         cwd: t.workspace_root ?? existing?.cwd ?? null,
@@ -837,7 +866,7 @@ export class NuntiaRelay {
       native_id: req.from_peer_id,
       project_name: req.project_name,
       alias: req.from_peer_id,
-      qualified_alias: `${req.project_name}/${req.from_peer_id}`,
+      qualified_alias: formatQualifiedAlias(req.project_name, req.from_peer_id, req.agent_kind),
       topic: null,
       role: null,
       summary: null,
@@ -1148,8 +1177,15 @@ export class NuntiaRelay {
 
     // 2. Fail-fast alias check in target project BEFORE spawning!
     const cleanAlias = input.alias?.trim().replace(/^@+/, "");
-    const strippedAlias =
-      cleanAlias && cleanAlias.includes("/")
+    const addressedAlias = cleanAlias ? parseAgentAddress(cleanAlias) : null;
+    if (addressedAlias && addressedAlias.agent_kind !== agentKind) {
+      throw new Error(
+        `Alias "${cleanAlias}" names agent "${addressedAlias.agent_kind}", but the new conversation will be "${agentKind}". Pass a plain alias.`,
+      );
+    }
+    const strippedAlias = addressedAlias
+      ? addressedAlias.alias
+      : cleanAlias && cleanAlias.includes("/")
         ? cleanAlias.slice(cleanAlias.indexOf("/") + 1).trim()
         : cleanAlias || null;
 
@@ -1157,10 +1193,11 @@ export class NuntiaRelay {
       const conflict = this.store.isAliasTakenInProject(
         proj.project_name,
         strippedAlias,
+        agentKind,
       );
       if (conflict) {
         throw new Error(
-          `Alias "@${proj.project_name}/${strippedAlias}" is already taken by peer "${conflict.peer_id}". Choose another alias before spawning.`,
+          `Alias "@${conflict.qualified_alias}" is already taken by peer "${conflict.peer_id}". Choose another alias before spawning.`,
         );
       }
     }

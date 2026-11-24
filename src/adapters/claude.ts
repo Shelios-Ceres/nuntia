@@ -815,6 +815,18 @@ export class ClaudeAdapter implements AgentAdapter {
     return this.getBin().exists;
   }
 
+  describeDeferral(peer: Peer): string | null {
+    if (peer.agent_kind !== "claude") return null;
+    const live = this.findLiveSession(peer.native_id);
+    if (live) {
+      return `Claude session ${peer.native_id} is open in a live ${live.entrypoint || "interactive"} process, so Nuntia will not push into it (that would fork the session). Message persisted in mailbox; it is picked up by that session's Nuntia hooks: the asyncRewake Stop watcher wakes an idle session only if it is installed and the session finished its last turn within the watcher window (about 4 minutes by default), otherwise on the next prompt, turn end, or session start.`;
+    }
+    if (!this.getBin().exists) {
+      return `Claude CLI binary (${this.getBin().command}) not found, so the session cannot be resumed. Message persisted in mailbox for hook pickup.`;
+    }
+    return null;
+  }
+
   canSpawn(): boolean {
     return this.getBin().exists;
   }
@@ -916,6 +928,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const sessionId = crypto.randomUUID();
     const promptText = formatSpawnPromptFull({
+      agentKind: "claude",
       message: params.message,
       fromPeer: params.fromPeer,
       projectName: params.project_name,

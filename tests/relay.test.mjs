@@ -104,10 +104,10 @@ describe("Nuntia Core Relay", () => {
 
       assert.equal(p1.project_name, "Nuntia");
       assert.equal(p1.alias, "agy-1");
-      assert.equal(p1.qualified_alias, "Nuntia/agy-1");
+      assert.equal(p1.qualified_alias, "antigravity:Nuntia/agy-1");
       assert.equal(p1.topic, "Build Nuntia inter-agent relay");
-      assert.equal(p2.qualified_alias, "Nuntia/agy-2");
-      assert.equal(p3.qualified_alias, "Terra/agy-1");
+      assert.equal(p2.qualified_alias, "antigravity:Nuntia/agy-2");
+      assert.equal(p3.qualified_alias, "antigravity:Terra/agy-1");
 
       // Subsequent user input updates last_user_input without overwriting pinned topic
       const p1Updated = store.upsertPeer({
@@ -124,7 +124,7 @@ describe("Nuntia Core Relay", () => {
         native_id: p2.native_id,
         alias: "@reviewer",
       });
-      assert.equal(renamed1.qualified_alias, "Nuntia/reviewer");
+      assert.equal(renamed1.qualified_alias, "antigravity:Nuntia/reviewer");
 
       assert.throws(() => {
         store.upsertPeer({
@@ -143,12 +143,12 @@ describe("Nuntia Core Relay", () => {
         native_id: p3.native_id,
         alias: "reviewer",
       });
-      assert.equal(renamed3.qualified_alias, "Terra/reviewer");
+      assert.equal(renamed3.qualified_alias, "antigravity:Terra/reviewer");
 
       // Unscoped @reviewer is now ambiguous -> MUST reject blind send!
       assert.throws(() => {
         store.resolvePeer("@reviewer");
-      }, /Ambiguous alias "@reviewer" exists in multiple projects/);
+      }, /Ambiguous alias "@reviewer" matches several peers/);
 
       // Scoped @Project/alias resolves with 100% precision!
       assert.equal(store.resolvePeer("@Nuntia/reviewer")?.peer_id, p2.peer_id);
@@ -203,7 +203,7 @@ describe("Nuntia Core Relay", () => {
       const migrated = store.getPeerById("antigravity:legacy-1");
       assert.ok(migrated);
       assert.equal(migrated.project_name, "Meridian");
-      assert.equal(migrated.qualified_alias, "Meridian/frontend");
+      assert.equal(migrated.qualified_alias, "antigravity:Meridian/frontend");
       assert.equal(migrated.topic, "Fix Meridian clock widget");
 
       // Another project can now also use 'frontend' after migration!
@@ -213,7 +213,7 @@ describe("Nuntia Core Relay", () => {
         workspace_path: "d:/Terra",
         alias: "frontend",
       });
-      assert.equal(other.qualified_alias, "Terra/frontend");
+      assert.equal(other.qualified_alias, "antigravity:Terra/frontend");
     } finally {
       store.close();
       env.cleanup();
@@ -486,7 +486,7 @@ describe("Nuntia Core Relay", () => {
       assert.equal(tagRes.recipient_count, 3);
       assert.deepEqual(
         tagRes.results.map((r) => r.to_peer.qualified_alias).sort(),
-        ["Nuntia/w1", "Nuntia/w2", "Terra/ui"],
+        ["antigravity:Nuntia/w1", "antigravity:Nuntia/w2", "antigravity:Terra/ui"],
       );
       // Fan-out must NOT trigger reply loop guard
       assert.equal(tagRes.results.every((r) => r.push_succeeded === true && !r.message.loop_guard_triggered), true);
@@ -574,7 +574,7 @@ describe("Nuntia Core Relay", () => {
       });
 
       assert.equal(sameProj.succeeded, true);
-      assert.equal(sameProj.new_peer?.qualified_alias, "Nuntia/tester");
+      assert.equal(sameProj.new_peer?.qualified_alias, "antigravity:Nuntia/tester");
       assert.equal(sameProj.new_peer?.role, "QA worker");
       assert.deepEqual(sameProj.new_peer?.tags, ["qa"]);
       assert.equal(spawnCalls[0].native_project_id, "proj-nuntia-uuid");
@@ -590,7 +590,7 @@ describe("Nuntia Core Relay", () => {
         prompt: "Inspect Terra canvas performance.",
       });
       assert.equal(crossProj.succeeded, true);
-      assert.equal(crossProj.new_peer?.qualified_alias, "Terra/tester");
+      assert.equal(crossProj.new_peer?.qualified_alias, "antigravity:Terra/tester");
       assert.equal(crossProj.new_peer?.workspace_path, "d:/Terra");
       assert.equal(spawnCalls[1].native_project_id, "proj-terra-uuid");
 
@@ -750,7 +750,7 @@ describe("Nuntia Core Relay", () => {
     try {
       const synced1 = relay.syncCodexPeers({ codexHome: fakeCodexHome, maxAgeHours: 24 });
       assert.equal(synced1.length, 1);
-      assert.equal(synced1[0].qualified_alias, "Meridian/Meridian-Misc");
+      assert.equal(synced1[0].qualified_alias, "codex:Meridian/Meridian-Misc");
       assert.equal(synced1[0].topic, "Meridian-Misc");
 
       // Rename to custom alias; subsequent sync MUST NOT overwrite it
@@ -761,7 +761,7 @@ describe("Nuntia Core Relay", () => {
       });
       const synced2 = relay.syncCodexPeers({ codexHome: fakeCodexHome, maxAgeHours: 24 });
       assert.equal(synced2[0].alias, "codex-boss");
-      assert.equal(synced2[0].qualified_alias, "Meridian/codex-boss");
+      assert.equal(synced2[0].qualified_alias, "codex:Meridian/codex-boss");
     } finally {
       relay.close();
       env.cleanup();
@@ -1077,7 +1077,7 @@ process.exit(1);
       );
       const t3Peer = visible.find((p) => p.peer_id === "t3code:t3-thread-tips");
       assert.ok(t3Peer);
-      assert.equal(t3Peer.qualified_alias, "Vista/Tips");
+      assert.equal(t3Peer.qualified_alias, "t3code:Vista/Tips");
       assert.equal(t3Peer.metadata.hostedProvider, "antigravity");
 
       // Sending FROM the inner Antigravity UUID automatically promotes sender to `t3code:t3-thread-tips`!
@@ -1246,19 +1246,28 @@ process.exit(1);
       else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppDir;
     }
 
-    // watch-dispatch must immediately exit cleanly in isolated env instead of running a duplicate sidecar
-    const cliOut = execFileSync(
-      process.execPath,
-      [path.resolve("dist/cli.mjs"), "watch-dispatch", "--agent", "antigravity"],
-      {
-        env: {
-          ...process.env,
-          T3CODE_THREAD_ID: "1371620c-d168-451f-9b30-b66a7b62e78d",
-          ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:55555",
+    // watch-dispatch must immediately exit cleanly in isolated env instead of running a duplicate sidecar.
+    // CLI 启动时会打开数据库：必须指向临时目录，否则会打开（并迁移）用户的线上库 ~/.nuntia/nuntia.db。
+    const cliEnv = createTempEnv();
+    let cliOut;
+    try {
+      cliOut = execFileSync(
+        process.execPath,
+        [path.resolve("dist/cli.mjs"), "watch-dispatch", "--agent", "antigravity"],
+        {
+          env: {
+            ...process.env,
+            NUNTIA_HOME: cliEnv.dir,
+            NUNTIA_DB_PATH: cliEnv.dbPath,
+            T3CODE_THREAD_ID: "1371620c-d168-451f-9b30-b66a7b62e78d",
+            ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:55555",
+          },
+          encoding: "utf8",
         },
-        encoding: "utf8",
-      },
-    );
+      );
+    } finally {
+      cliEnv.cleanup();
+    }
     assert.match(cliOut, /T3-isolated Antigravity profile; exiting/);
   });
 
@@ -1588,7 +1597,7 @@ process.exit(1);
         assert.equal(regPayload.peer.peer_id, "t3code:mcp:0a0a39df-1111");
         assert.equal(regPayload.peer.agent_kind, "t3code");
         assert.equal(regPayload.peer.native_id, "mcp:0a0a39df-1111");
-        assert.equal(regPayload.peer.qualified_alias, "Nuntia/Nuntia-Architect");
+        assert.equal(regPayload.peer.qualified_alias, "t3code:Nuntia/Nuntia-Architect");
 
         sendRpc({
           jsonrpc: "2.0",
@@ -1606,7 +1615,7 @@ process.exit(1);
         assert.ok(whoResp && !whoResp.result.isError, "nuntia_whoami should succeed");
         const whoPayload = JSON.parse(whoResp.result.content[0].text);
         assert.equal(whoPayload.peer.peer_id, "t3code:mcp:0a0a39df-1111");
-        assert.equal(whoPayload.peer.qualified_alias, "Nuntia/Nuntia-Architect");
+        assert.equal(whoPayload.peer.qualified_alias, "t3code:Nuntia/Nuntia-Architect");
 
         // Confirm ZERO ghost `agent_kind="mcp"` rows exist in the DB
         const ghostRows = store.db
@@ -2167,7 +2176,7 @@ describe("Claude Code first-class host integration", () => {
         assert.equal(synced1.length, 2);
         const livePeer = synced1.find((p) => p.native_id === uuidLive);
         assert.equal(livePeer?.status, "active");
-        assert.equal(livePeer?.qualified_alias, "SampleProj/DesktopTab");
+        assert.equal(livePeer?.qualified_alias, "claude:SampleProj/DesktopTab");
 
         relay.registerPeer({
           agent_kind: "claude",
@@ -2648,6 +2657,11 @@ process.exit(0);
       assert.equal(liveSend.push_attempted, false);
       assert.equal(liveSend.message.status, "queued");
       assert.equal(fs.existsSync(capturePath), false);
+      // 提示要说清是“目标会话正在运行，等它的 hook 取信”，不能再说“没有推送 adapter”
+      assert.doesNotMatch(liveSend.warning, /No active push adapter/);
+      assert.match(liveSend.warning, /is open in a live .* process, so Nuntia will not push into it/);
+      assert.match(liveSend.warning, /asyncRewake Stop watcher/);
+      assert.equal(adapter.describeDeferral(exitedPeer), null);
 
       // Exited peer: must push cleanly via `-p --resume`
       assert.equal(adapter.canPush(exitedPeer), true);

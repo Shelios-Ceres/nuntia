@@ -122,6 +122,11 @@ export interface UpsertPeerInput {
   last_user_input?: string | null;
   status?: PeerStatus;
   metadata?: Record<string, unknown>;
+  /**
+   * true 时 alias 按纯文本处理（只做 sanitize），不解析 `<agent>:<项目>/<别名>` 或 `项目/别名`。
+   * 自动同步会话时拿界面标题当初始别名，用这个，避免 "Claude: fix a/b" 之类的标题被当成地址。
+   */
+  alias_literal?: boolean;
 }
 
 export interface Thread {
@@ -311,6 +316,11 @@ export interface PushResult {
 export interface AgentAdapter {
   readonly kind: AgentKind;
   canPush(peer: Peer): Promise<boolean> | boolean;
+  /**
+   * canPush 返回 false 时，说明为什么这次不推送（比如目标是正在运行的 Desktop 会话）。
+   * 返回 null 表示没有特别原因，用通用提示。
+   */
+  describeDeferral?(peer: Peer): string | null;
   push(
     peer: Peer,
     message: Message,
