@@ -1,0 +1,12 @@
+{
+  "name": "nuntia",
+  "displayName": "Nuntia (青鸟)",
+  "version": "0.1.0",
+  "description": "Lossless, active-wakeup inter-agent and cross-conversation messaging relay (青鸟传信).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "列出当前所有活跃的 Nuntia 会话，并给当前对话起一个别名",
+    "把当前任务的精确上下文和文件路径通过 Nuntia 传给另一个对话",
+    "检查我的 Nuntia 收件箱，按原文处理未读信件并静默签收"
+  ]
+}

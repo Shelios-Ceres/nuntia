@@ -1,0 +1,14 @@
+{
+  "display_name": "Nuntia Dispatcher (青鸟邮差)",
+  "description": "Continuously watches ~/.nuntia/nuntia.db and pushes queued wake messages to Antigravity conversations via agentapi.",
+  "command": "node",
+  "args": [
+    "../../dist/cli.mjs",
+    "watch-dispatch",
+    "--agent",
+    "antigravity",
+    "--interval",
+    "350"
+  ],
+  "restart_policy": "always"
+}

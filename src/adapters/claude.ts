@@ -1,0 +1,959 @@
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  formatFullEnvelope,
+  formatSpawnPromptFull,
+} from "../core/envelope.js";
+import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
+import {
+  CLAUDE_EFFORTS,
+  CLAUDE_PERMISSION_MODES,
+  isClaudeEffort,
+  isClaudePermissionMode,
+  type AgentAdapter,
+  type ClaudePermissionMode,
+  type Message,
+  type Peer,
+  type PushResult,
+  type ReasoningEffort,
+  type SpawnAdapterResult,
+} from "../core/types.js";
+import { cleanWindowsExtendedPath } from "./codex.js";
+
+const UUID_JSONL_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+const HEAD_READ_BYTES = 32 * 1024;
+const TAIL_READ_BYTES = 24 * 1024;
+
+export interface ClaudeAdapterOptions {
+  claudeBin?: string;
+  claudeConfigDir?: string;
+  spawnStartTimeoutMs?: number;
+  defaultPermissionMode?: ClaudePermissionMode;
+  isPidAlive?: (pid: number) => boolean;
+}
+
+export interface LiveClaudeSession {
+  pid: number;
+  sessionId: string;
+  cwd: string | null;
+  startedAt: number | null;
+  updatedAt: number | null;
+  status: "idle" | "busy";
+  kind: string | null;
+  entrypoint: string | null;
+  name: string | null;
+  version: string | null;
+}
+
+export interface DiscoveredClaudeSession {
+  id: string;
+  name: string | null;
+  title: string | null;
+  first_user_message: string | null;
+  cwd: string | null;
+  model: string | null;
+  updated_at_iso: string;
+  updated_at_ms: number;
+  is_live: boolean;
+  live_pid: number | null;
+  live_status: "idle" | "busy" | null;
+  entrypoint: string | null;
+  kind: string | null;
+}
+
+export function resolveClaudeConfigDir(
+  overrideDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (overrideDir?.trim()) return path.resolve(overrideDir.trim());
+  const envDir = env.CLAUDE_CONFIG_DIR?.trim();
+  if (envDir) return path.resolve(envDir);
+  return path.join(os.homedir(), ".claude");
+}
+
+export function resolveClaudeJsonPath(
+  overrideConfigDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (overrideConfigDir?.trim()) {
+    return path.join(path.resolve(overrideConfigDir.trim()), ".claude.json");
+  }
+  const envDir = env.CLAUDE_CONFIG_DIR?.trim();
+  if (envDir) {
+    return path.join(path.resolve(envDir), ".claude.json");
+  }
+  return path.join(os.homedir(), ".claude.json");
+}
+
+export function resolveClaudeBin(
+  overrideBin?: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    env?: NodeJS.ProcessEnv;
+    existsSync?: (p: string) => boolean;
+  },
+): { command: string; exists: boolean } {
+  const platform = options?.platform ?? process.platform;
+  const homeDir = options?.homeDir ?? os.homedir();
+  const env = options?.env ?? process.env;
+  const existsSync = options?.existsSync ?? fs.existsSync;
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+
+  if (overrideBin?.trim()) {
+    const cmd = overrideBin.trim();
+    return {
+      command: cmd,
+      exists: existsSync(cmd) || !pathApi.isAbsolute(cmd),
+    };
+  }
+
+  for (const envKey of ["CLAUDE_CLI_PATH", "CLAUDE_CODE_PATH"] as const) {
+    const val = env[envKey]?.trim();
+    if (val && existsSync(val)) {
+      return { command: val, exists: true };
+    }
+  }
+
+  const fixedCandidates =
+    platform === "win32"
+      ? [path.win32.join(homeDir, ".local", "bin", "claude.exe")]
+      : [
+          path.posix.join(homeDir, ".local", "bin", "claude"),
+          "/opt/homebrew/bin/claude",
+          "/usr/local/bin/claude",
+        ];
+
+  for (const candidate of fixedCandidates) {
+    if (existsSync(candidate)) {
+      return { command: candidate, exists: true };
+    }
+  }
+
+  const pathVar = env.PATH ?? env.Path ?? "";
+  if (pathVar.trim().length > 0) {
+    const sep = platform === "win32" ? ";" : ":";
+    const binNames =
+      platform === "win32"
+        ? ["claude.exe", "claude.cmd", "claude.bat", "claude"]
+        : ["claude"];
+    for (const dir of pathVar.split(sep)) {
+      const trimmed = dir.trim();
+      if (!trimmed) continue;
+      for (const name of binNames) {
+        const candidate = pathApi.join(trimmed, name);
+        if (existsSync(candidate)) {
+          return { command: candidate, exists: true };
+        }
+      }
+    }
+  }
+
+  return { command: "claude", exists: false };
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    return code === "EPERM";
+  }
+}
+
+/**
+ * Read-only scan of `~/.claude/sessions/*.json` for live interactive / Desktop
+ * / background Claude sessions. Explicitly skips `*.key` files and never
+ * connects to private `messagingSocketPath` pipes.
+ */
+export function readLiveClaudeSessions(options?: {
+  configDir?: string;
+  isPidAlive?: (pid: number) => boolean;
+}): LiveClaudeSession[] {
+  const configDir = resolveClaudeConfigDir(options?.configDir);
+  const sessionsDir = path.join(configDir, "sessions");
+  if (!fs.existsSync(sessionsDir)) return [];
+
+  const checkAlive = options?.isPidAlive ?? isProcessAlive;
+  const live: LiveClaudeSession[] = [];
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(sessionsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    try {
+      const raw = fs.readFileSync(path.join(sessionsDir, entry.name), "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const sessionId =
+        typeof parsed.sessionId === "string" ? parsed.sessionId.trim() : "";
+      const pid = Number(parsed.pid);
+      if (!sessionId || !Number.isInteger(pid) || pid <= 0) continue;
+      if (!checkAlive(pid)) continue;
+
+      const rawStatus =
+        typeof parsed.status === "string" ? parsed.status.toLowerCase() : "idle";
+      live.push({
+        pid,
+        sessionId,
+        cwd: cleanWindowsExtendedPath(
+          typeof parsed.cwd === "string" ? parsed.cwd : null,
+        ),
+        startedAt:
+          typeof parsed.startedAt === "number" ? parsed.startedAt : null,
+        updatedAt:
+          typeof parsed.updatedAt === "number" ? parsed.updatedAt : null,
+        status: rawStatus === "busy" || rawStatus === "active" ? "busy" : "idle",
+        kind: typeof parsed.kind === "string" ? parsed.kind : null,
+        entrypoint:
+          typeof parsed.entrypoint === "string" ? parsed.entrypoint : null,
+        name:
+          typeof parsed.name === "string" && parsed.name.trim().length > 0
+            ? parsed.name.trim()
+            : null,
+        version: typeof parsed.version === "string" ? parsed.version : null,
+      });
+    } catch {
+      // Skip malformed or transient PID metadata files
+    }
+  }
+
+  return live;
+}
+
+function readBoundedHeadAndTailLines(filePath: string, sizeBytes: number): string[] {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    if (sizeBytes <= HEAD_READ_BYTES + TAIL_READ_BYTES) {
+      const buf = Buffer.allocUnsafe(sizeBytes);
+      const read = fs.readSync(fd, buf, 0, sizeBytes, 0);
+      return buf.subarray(0, read).toString("utf8").split(/\r?\n/);
+    }
+
+    const headBuf = Buffer.allocUnsafe(HEAD_READ_BYTES);
+    const headRead = fs.readSync(fd, headBuf, 0, HEAD_READ_BYTES, 0);
+    const headText = headBuf.subarray(0, headRead).toString("utf8");
+    const lastHeadNl = headText.lastIndexOf("\n");
+    const headLines = (
+      lastHeadNl >= 0 ? headText.slice(0, lastHeadNl) : headText
+    ).split(/\r?\n/);
+
+    const tailPos = Math.max(0, sizeBytes - TAIL_READ_BYTES);
+    const tailBuf = Buffer.allocUnsafe(TAIL_READ_BYTES);
+    const tailRead = fs.readSync(fd, tailBuf, 0, TAIL_READ_BYTES, tailPos);
+    const tailText = tailBuf.subarray(0, tailRead).toString("utf8");
+    const firstTailNl = tailText.indexOf("\n");
+    const tailLines = (
+      firstTailNl >= 0 ? tailText.slice(firstTailNl + 1) : tailText
+    ).split(/\r?\n/);
+
+    return [...headLines, ...tailLines];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function extractUserPromptText(obj: Record<string, unknown>): string | null {
+  const msg = obj.message as Record<string, unknown> | undefined;
+  if (!msg) return null;
+  let text = "";
+  if (typeof msg.content === "string") {
+    text = msg.content;
+  } else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as Record<string, unknown>).type === "text" &&
+        typeof (part as Record<string, unknown>).text === "string"
+      ) {
+        text += (part as Record<string, unknown>).text;
+      }
+    }
+  }
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (
+    !cleaned ||
+    cleaned.startsWith("<local-command-") ||
+    cleaned.startsWith("<command-name>") ||
+    cleaned.startsWith("[NUNTIA")
+  ) {
+    return null;
+  }
+  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+}
+
+function inspectTranscriptMetadata(
+  filePath: string,
+  sizeBytes: number,
+  fallbackId: string,
+): {
+  isSidechain: boolean;
+  cwd: string | null;
+  name: string | null;
+  firstUserMessage: string | null;
+  model: string | null;
+} | null {
+  if (sizeBytes <= 0) return null;
+  let lines: string[];
+  try {
+    lines = readBoundedHeadAndTailLines(filePath, sizeBytes);
+  } catch {
+    return null;
+  }
+
+  let isSidechain = false;
+  let cwd: string | null = null;
+  let customTitle: string | null = null;
+  let agentName: string | null = null;
+  let firstUserMessage: string | null = null;
+  let model: string | null = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      if (obj.isSidechain === true) {
+        isSidechain = true;
+      }
+      if (!cwd && typeof obj.cwd === "string" && obj.cwd.trim()) {
+        cwd = cleanWindowsExtendedPath(obj.cwd);
+      }
+      if (
+        obj.type === "custom-title" &&
+        typeof obj.customTitle === "string" &&
+        obj.customTitle.trim()
+      ) {
+        customTitle = obj.customTitle.trim();
+      }
+      if (
+        obj.type === "agent-name" &&
+        typeof obj.agentName === "string" &&
+        obj.agentName.trim()
+      ) {
+        agentName = obj.agentName.trim();
+      }
+      if (obj.type === "user" && obj.isMeta !== true && !firstUserMessage) {
+        const prompt = extractUserPromptText(obj);
+        if (prompt) firstUserMessage = prompt;
+      }
+      if (!model) {
+        const msg = obj.message as Record<string, unknown> | undefined;
+        if (typeof msg?.model === "string" && msg.model.trim()) {
+          model = msg.model.trim();
+        } else if (typeof obj.model === "string" && obj.model.trim()) {
+          model = obj.model.trim();
+        }
+      }
+    } catch {
+      // Ignore partial edge lines
+    }
+  }
+
+  if (isSidechain) return null;
+  if (!cwd && !customTitle && !agentName && !firstUserMessage && !fallbackId) {
+    return null;
+  }
+
+  return {
+    isSidechain: false,
+    cwd,
+    name: customTitle ?? agentName ?? null,
+    firstUserMessage,
+    model,
+  };
+}
+
+/**
+ * Read-only merge of live `~/.claude/sessions/*.json` PIDs and recent root
+ * transcript files `~/.claude/projects/* /<uuid>.jsonl` (strictly skipping
+ * `.../subagents/agent-*.jsonl` and `isSidechain: true`).
+ */
+export function discoverClaudeSessions(options?: {
+  configDir?: string;
+  limit?: number;
+  maxAgeHours?: number;
+  isPidAlive?: (pid: number) => boolean;
+}): DiscoveredClaudeSession[] {
+  const configDir = resolveClaudeConfigDir(options?.configDir);
+  const limit = Math.max(1, Math.min(options?.limit ?? 40, 200));
+  const maxAgeHours = options?.maxAgeHours ?? 168;
+  const minEpochMs = Date.now() - maxAgeHours * 3600 * 1000;
+
+  const liveList = readLiveClaudeSessions({
+    configDir,
+    isPidAlive: options?.isPidAlive,
+  });
+  const liveBySession = new Map<string, LiveClaudeSession>();
+  for (const l of liveList) {
+    const prev = liveBySession.get(l.sessionId);
+    if (!prev || (l.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+      liveBySession.set(l.sessionId, l);
+    }
+  }
+
+  const byId = new Map<string, DiscoveredClaudeSession>();
+  const projectsDir = path.join(configDir, "projects");
+
+  if (fs.existsSync(projectsDir)) {
+    let projDirs: fs.Dirent[] = [];
+    try {
+      projDirs = fs.readdirSync(projectsDir, { withFileTypes: true });
+    } catch {
+      projDirs = [];
+    }
+
+    for (const projEntry of projDirs) {
+      if (!projEntry.isDirectory()) continue;
+      const projPath = path.join(projectsDir, projEntry.name);
+      let files: fs.Dirent[] = [];
+      try {
+        files = fs.readdirSync(projPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const fileEntry of files) {
+        if (!fileEntry.isFile()) continue;
+        const m = fileEntry.name.match(UUID_JSONL_RE);
+        if (!m) continue;
+        const sessionId = m[1]!;
+        const fullPath = path.join(projPath, fileEntry.name);
+
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        const live = liveBySession.get(sessionId);
+        if (!live && st.mtimeMs < minEpochMs) continue;
+
+        const meta = inspectTranscriptMetadata(fullPath, st.size, sessionId);
+        if (!meta) continue;
+
+        const updatedMs = Math.max(
+          st.mtimeMs,
+          live?.updatedAt ?? live?.startedAt ?? 0,
+        );
+        const resolvedName = live?.name ?? meta.name ?? null;
+        byId.set(sessionId, {
+          id: sessionId,
+          name: resolvedName,
+          title: resolvedName ?? meta.firstUserMessage ?? null,
+          first_user_message: meta.firstUserMessage,
+          cwd: live?.cwd ?? meta.cwd,
+          model: meta.model,
+          updated_at_iso: new Date(updatedMs).toISOString(),
+          updated_at_ms: updatedMs,
+          is_live: Boolean(live),
+          live_pid: live?.pid ?? null,
+          live_status: live?.status ?? null,
+          entrypoint: live?.entrypoint ?? null,
+          kind: live?.kind ?? null,
+        });
+      }
+    }
+  }
+
+  // Ensure brand-new live sessions without flushed root JSONL still appear
+  for (const live of liveBySession.values()) {
+    if (byId.has(live.sessionId)) continue;
+    const updatedMs = live.updatedAt ?? live.startedAt ?? Date.now();
+    byId.set(live.sessionId, {
+      id: live.sessionId,
+      name: live.name,
+      title: live.name,
+      first_user_message: null,
+      cwd: live.cwd,
+      model: null,
+      updated_at_iso: new Date(updatedMs).toISOString(),
+      updated_at_ms: updatedMs,
+      is_live: true,
+      live_pid: live.pid,
+      live_status: live.status,
+      entrypoint: live.entrypoint,
+      kind: live.kind,
+    });
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => b.updated_at_ms - a.updated_at_ms)
+    .slice(0, limit);
+}
+
+export function resolveClaudePermissionMode(
+  mode?: string | null,
+): ClaudePermissionMode {
+  if (!mode || mode.trim().length === 0) {
+    return "acceptEdits";
+  }
+  const trimmed = mode.trim();
+  if (!isClaudePermissionMode(trimmed)) {
+    throw new Error(
+      `Invalid Claude permission_mode "${mode}". Supported values: ${CLAUDE_PERMISSION_MODES.join(", ")}.`,
+    );
+  }
+  return trimmed;
+}
+
+export function buildClaudeSpawnArgs(params: {
+  sessionId: string;
+  title?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  permissionMode?: string | null;
+  allowedTools?: string[];
+}): string[] {
+  const mode = resolveClaudePermissionMode(params.permissionMode);
+  const args = [
+    "-p",
+    "--session-id",
+    params.sessionId,
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    mode,
+  ];
+
+  if (mode !== "bypassPermissions") {
+    const tools = Array.from(
+      new Set(["mcp__nuntia__*", ...(params.allowedTools ?? [])]),
+    );
+    args.push("--allowedTools", ...tools);
+  }
+
+  const cleanName = params.title
+    ?.replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  if (cleanName) {
+    args.push("-n", cleanName);
+  }
+
+  if (params.model && params.model.trim().length > 0) {
+    args.push("--model", params.model.trim());
+  }
+
+  if (params.effort && params.effort.trim().length > 0) {
+    const normalized = params.effort.trim().toLowerCase();
+    if (!isClaudeEffort(normalized)) {
+      throw new Error(
+        `Invalid Claude effort "${params.effort}". Supported values: ${CLAUDE_EFFORTS.join(", ")}.`,
+      );
+    }
+    args.push("--effort", normalized);
+  }
+
+  return args;
+}
+
+export function buildClaudeResumeArgs(params: {
+  sessionId: string;
+  permissionMode?: string | null;
+  allowedTools?: string[];
+}): string[] {
+  const mode = resolveClaudePermissionMode(params.permissionMode);
+  const args = [
+    "-p",
+    "--resume",
+    params.sessionId,
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    mode,
+  ];
+
+  if (mode !== "bypassPermissions") {
+    const tools = Array.from(
+      new Set(["mcp__nuntia__*", ...(params.allowedTools ?? [])]),
+    );
+    args.push("--allowedTools", ...tools);
+  }
+
+  return args;
+}
+
+function getLogsDir(): string {
+  const { homeDir } = ensureNuntiaDirs();
+  const dir = path.join(homeDir, "logs");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function parseJsonlEvents(raw: string): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      events.push(JSON.parse(trimmed) as Record<string, unknown>);
+    } catch {
+      // Ignore partial line
+    }
+  }
+  return events;
+}
+
+async function launchDetachedClaudePrint(params: {
+  claudeBin: string;
+  args: string[];
+  workDir: string;
+  sessionId: string;
+  stdinPayload: string;
+  logPrefix: string;
+  waitTimeoutMs: number;
+  configDir?: string;
+}): Promise<{
+  ok: boolean;
+  logPath: string;
+  detail?: string;
+  error?: string;
+}> {
+  const logId = `${params.logPrefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+  const logPath = path.join(getLogsDir(), `${logId}.jsonl`);
+  const logFd = fs.openSync(logPath, "a+");
+
+  let childExited = false;
+  let exitCode: number | null = null;
+  let spawnErr: Error | null = null;
+
+  const childEnv = buildCleanChildEnv({
+    CLAUDECODE: undefined,
+    CLAUDE_CODE_SESSION_ID: undefined,
+    CLAUDE_SESSION_ID: params.sessionId,
+    NUNTIA_DEFAULT_AGENT: "claude",
+    NUNTIA_CLAUDE_REWAKE: "0",
+    ...(params.configDir ? { CLAUDE_CONFIG_DIR: params.configDir } : {}),
+  });
+
+  const isBatch =
+    process.platform === "win32" && /\.(cmd|bat)$/i.test(params.claudeBin);
+  const spawnCmd = isBatch ? "cmd.exe" : params.claudeBin;
+  const spawnArgs = isBatch
+    ? ["/d", "/c", params.claudeBin, ...params.args]
+    : params.args;
+
+  const child = spawn(spawnCmd, spawnArgs, {
+    cwd: params.workDir,
+    env: childEnv,
+    stdio: ["pipe", logFd, logFd],
+    detached: !isBatch,
+    windowsHide: true,
+  });
+
+  child.on("error", (err) => {
+    spawnErr = err;
+    childExited = true;
+  });
+  child.on("exit", (code) => {
+    exitCode = code;
+    childExited = true;
+  });
+
+  try {
+    child.stdin?.write(params.stdinPayload, "utf8");
+    child.stdin?.end();
+  } catch (err) {
+    spawnErr = err instanceof Error ? err : new Error(String(err));
+  }
+
+  const deadline = Date.now() + params.waitTimeoutMs;
+  let startedSignal = false;
+
+  try {
+    while (Date.now() < deadline) {
+      if (spawnErr) {
+        return {
+          ok: false,
+          logPath,
+          error: `Failed to spawn claude: ${spawnErr.message}`,
+        };
+      }
+
+      try {
+        const content = fs.readFileSync(logPath, "utf8");
+        const events = parseJsonlEvents(content);
+        for (const ev of events) {
+          if (
+            ev.type === "system" ||
+            ev.type === "assistant" ||
+            ev.type === "result"
+          ) {
+            startedSignal = true;
+          }
+          if (ev.is_error === true && typeof ev.result === "string") {
+            return {
+              ok: false,
+              logPath,
+              error: `Claude reported error: ${ev.result.slice(0, 400)}`,
+            };
+          }
+        }
+      } catch {
+        // Log not readable yet
+      }
+
+      if (startedSignal) {
+        return {
+          ok: true,
+          logPath,
+          detail: `Claude print session active (${params.sessionId}), log=${logPath}`,
+        };
+      }
+
+      if (childExited) {
+        const content = fs.existsSync(logPath)
+          ? fs.readFileSync(logPath, "utf8").trim().slice(-800)
+          : "";
+        if (exitCode === 0) {
+          return {
+            ok: true,
+            logPath,
+            detail: `Claude print completed cleanly (exit=0), log=${logPath}`,
+          };
+        }
+        return {
+          ok: false,
+          logPath,
+          error: `Claude exited early (code=${exitCode}): ${content || "no output"}`,
+        };
+      }
+
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    if (!childExited) {
+      return {
+        ok: true,
+        logPath,
+        detail: `Claude print running in background (pid=${child.pid}), log=${logPath}`,
+      };
+    }
+
+    const tail = fs.existsSync(logPath)
+      ? fs.readFileSync(logPath, "utf8").trim().slice(-600)
+      : "";
+    return {
+      ok: false,
+      logPath,
+      error: `Timed out waiting for Claude startup after ${params.waitTimeoutMs}ms. Log tail: ${tail || "(empty)"}`,
+    };
+  } finally {
+    try {
+      fs.closeSync(logFd);
+    } catch {
+      // ignore
+    }
+    try {
+      child.unref();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * First-class native Claude Code adapter:
+ * - Live interactive/Desktop sessions (`~/.claude/sessions/*.json` active PID):
+ *   NEVER runs concurrent `claude -p --resume` or `--bg --resume` (prevents fork/copy);
+ *   returns `canPush = false` so `NuntiaRelay` keeps the message durably `queued` for
+ *   the session's `Stop` / `asyncRewake` / `UserPromptSubmit` lifecycle hook.
+ * - Exited / non-active historical sessions: wakes losslessly via detached
+ *   `claude -p --resume <uuid> --output-format stream-json --verbose --permission-mode <mode>`.
+ * - Spawn: pre-allocates `--session-id <uuid>` and starts detached `claude -p`.
+ */
+export class ClaudeAdapter implements AgentAdapter {
+  readonly kind = "claude" as const;
+  private readonly overrideBin?: string;
+  private readonly overrideConfigDir?: string;
+  private readonly spawnStartTimeoutMs: number;
+  private readonly defaultPermissionMode: ClaudePermissionMode;
+  private readonly isPidAliveFn?: (pid: number) => boolean;
+
+  constructor(options?: ClaudeAdapterOptions) {
+    this.overrideBin = options?.claudeBin;
+    this.overrideConfigDir = options?.claudeConfigDir;
+    this.spawnStartTimeoutMs = options?.spawnStartTimeoutMs ?? 15_000;
+    this.defaultPermissionMode =
+      options?.defaultPermissionMode ?? "acceptEdits";
+    this.isPidAliveFn = options?.isPidAlive;
+  }
+
+  private getBin() {
+    return resolveClaudeBin(this.overrideBin);
+  }
+
+  private findLiveSession(sessionId: string): LiveClaudeSession | undefined {
+    return readLiveClaudeSessions({
+      configDir: this.overrideConfigDir,
+      isPidAlive: this.isPidAliveFn,
+    }).find((s) => s.sessionId === sessionId);
+  }
+
+  canPush(peer: Peer): boolean {
+    if (peer.agent_kind !== "claude") return false;
+    if (peer.native_id.trim().length === 0) return false;
+    if (this.findLiveSession(peer.native_id)) {
+      // Option 1-A guard: never run concurrent `--resume` against an active CLI/Desktop PID.
+      return false;
+    }
+    return this.getBin().exists;
+  }
+
+  canSpawn(): boolean {
+    return this.getBin().exists;
+  }
+
+  async push(
+    peer: Peer,
+    message: Message,
+    fromPeer: Peer | null,
+  ): Promise<PushResult> {
+    if (this.findLiveSession(peer.native_id)) {
+      return {
+        ok: false,
+        channel: "claude:live-session-deferred",
+        error: `Claude session ${peer.native_id} is currently running in an interactive/Desktop process; deferred to Stop/asyncRewake/UserPromptSubmit hook without forking a copy.`,
+      };
+    }
+
+    const bin = this.getBin();
+    if (!bin.exists) {
+      return {
+        ok: false,
+        channel: "claude:unavailable",
+        error: `Claude CLI binary (${bin.command}) not found.`,
+      };
+    }
+
+    const rawWorkDir =
+      cleanWindowsExtendedPath(peer.workspace_path) ||
+      cleanWindowsExtendedPath(peer.cwd);
+    const workDir =
+      rawWorkDir && fs.existsSync(rawWorkDir) ? rawWorkDir : process.cwd();
+
+    const envelope = formatFullEnvelope(message, fromPeer, peer);
+    const args = buildClaudeResumeArgs({
+      sessionId: peer.native_id,
+      permissionMode: this.defaultPermissionMode,
+    });
+
+    const res = await launchDetachedClaudePrint({
+      claudeBin: bin.command,
+      args,
+      workDir,
+      sessionId: peer.native_id,
+      stdinPayload: envelope,
+      logPrefix: `claude-resume-${peer.native_id.slice(0, 8)}`,
+      waitTimeoutMs: Math.min(this.spawnStartTimeoutMs, 10_000),
+      configDir: this.overrideConfigDir,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        channel: "claude:print-resume",
+        error: res.error ?? "Claude print resume failed",
+      };
+    }
+
+    return {
+      ok: true,
+      channel: "claude:print-resume",
+      detail: res.detail,
+    };
+  }
+
+  async spawn(params: {
+    native_project_id: string;
+    workspace_path?: string | null;
+    title?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    effort?: ReasoningEffort | null;
+    permission_mode?: ClaudePermissionMode | null;
+    message: Message;
+    fromPeer: Peer | null;
+    project_name: string;
+    alias?: string | null;
+  }): Promise<SpawnAdapterResult> {
+    const bin = this.getBin();
+    if (!bin.exists) {
+      return {
+        ok: false,
+        channel: "claude:print-spawn",
+        error: `Claude CLI binary (${bin.command}) not found.`,
+      };
+    }
+
+    const workDir =
+      cleanWindowsExtendedPath(params.workspace_path) ||
+      cleanWindowsExtendedPath(params.native_project_id) ||
+      process.cwd();
+
+    if (!fs.existsSync(workDir)) {
+      return {
+        ok: false,
+        channel: "claude:print-spawn",
+        error: `Target workspace directory does not exist: "${workDir}"`,
+      };
+    }
+
+    const sessionId = crypto.randomUUID();
+    const promptText = formatSpawnPromptFull({
+      message: params.message,
+      fromPeer: params.fromPeer,
+      projectName: params.project_name,
+      alias: params.alias,
+    });
+
+    const args = buildClaudeSpawnArgs({
+      sessionId,
+      title: params.alias || params.title || params.message.subject,
+      model: params.model,
+      effort: params.effort,
+      permissionMode: params.permission_mode ?? this.defaultPermissionMode,
+    });
+
+    const res = await launchDetachedClaudePrint({
+      claudeBin: bin.command,
+      args,
+      workDir,
+      sessionId,
+      stdinPayload: promptText,
+      logPrefix: `claude-spawn-${params.project_name.slice(0, 12)}`,
+      waitTimeoutMs: this.spawnStartTimeoutMs,
+      configDir: this.overrideConfigDir,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        channel: "claude:print-spawn",
+        error: res.error ?? "Claude print spawn failed",
+      };
+    }
+
+    return {
+      ok: true,
+      native_id: sessionId,
+      channel: "claude:print-spawn",
+      detail: res.detail,
+    };
+  }
+}

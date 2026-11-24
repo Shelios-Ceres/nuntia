@@ -1,0 +1,384 @@
+export const AGENT_KINDS = [
+  "antigravity",
+  "codex",
+  "claude",
+  "t3code",
+  "kimi",
+  "cursor",
+  "grok",
+  "custom",
+] as const;
+
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
+export function isAgentKind(value: string): value is AgentKind {
+  return (AGENT_KINDS as readonly string[]).includes(value);
+}
+
+export const REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "ultra",
+  "max",
+] as const;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+export function isReasoningEffort(value: string): value is ReasoningEffort {
+  return (REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+
+export function isClaudeEffort(value: string): value is ClaudeEffort {
+  return (CLAUDE_EFFORTS as readonly string[]).includes(value);
+}
+
+export const CLAUDE_PERMISSION_MODES = [
+  "acceptEdits",
+  "auto",
+  "bypassPermissions",
+  "manual",
+  "dontAsk",
+  "plan",
+] as const;
+
+export type ClaudePermissionMode = (typeof CLAUDE_PERMISSION_MODES)[number];
+
+export function isClaudePermissionMode(
+  value: string,
+): value is ClaudePermissionMode {
+  return (CLAUDE_PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+export interface PeerBinding {
+  provider_kind: string;
+  provider_native_id: string;
+  owner_peer_id: string;
+  updated_at: string;
+}
+
+export type PeerStatus = "active" | "idle" | "offline";
+
+export type DeliveryMode = "wake" | "queue" | "interrupt";
+
+export type MessageStatus =
+  | "queued"
+  | "delivering"
+  | "delivered"
+  | "acked"
+  | "replied"
+  | "failed";
+
+export interface Attachment {
+  kind: "file" | "diff" | "url" | "snippet" | "artifact";
+  path?: string;
+  line_start?: number;
+  line_end?: number;
+  label?: string;
+  content?: string;
+  sha256?: string;
+}
+
+export interface Peer {
+  peer_id: string;
+  agent_kind: AgentKind;
+  native_id: string;
+  project_name: string;
+  alias: string;
+  qualified_alias: string;
+  topic: string | null;
+  role: string | null;
+  summary: string | null;
+  tags: string[];
+  workspace_path: string | null;
+  cwd: string | null;
+  model: string | null;
+  last_user_input: string | null;
+  status: PeerStatus;
+  created_at: string;
+  last_seen_at: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface UpsertPeerInput {
+  agent_kind: AgentKind;
+  native_id: string;
+  project_name?: string;
+  alias?: string;
+  topic?: string;
+  role?: string;
+  summary?: string;
+  tags?: string[];
+  workspace_path?: string | null;
+  cwd?: string | null;
+  model?: string | null;
+  last_user_input?: string | null;
+  status?: PeerStatus;
+  metadata?: Record<string, unknown>;
+}
+
+export interface Thread {
+  thread_id: string;
+  subject: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface Message {
+  msg_id: string;
+  thread_id: string;
+  reply_to_msg_id: string | null;
+  from_peer_id: string;
+  to_peer_id: string;
+  delivery_mode: DeliveryMode;
+  subject: string;
+  body_verbatim: string;
+  body_sha256: string;
+  blob_path: string;
+  attachments: Attachment[];
+  requires_reply: boolean;
+  expects_ack: boolean;
+  status: MessageStatus;
+  ack_note: string | null;
+  delivery_attempts: number;
+  last_error: string | null;
+  hop_count: number;
+  loop_guard_triggered: boolean;
+  created_at: string;
+  delivered_at: string | null;
+  acked_at: string | null;
+  replied_at: string | null;
+}
+
+export interface DeliveryLogEntry {
+  id: number;
+  msg_id: string;
+  channel: string;
+  outcome: "delivered" | "failed" | "queued" | "hook_injected";
+  detail: string | null;
+  created_at: string;
+}
+
+export interface SendMessageInput {
+  from_peer_id: string;
+  to: string;
+  subject?: string;
+  body: string;
+  attachments?: Attachment[];
+  delivery_mode?: DeliveryMode;
+  requires_reply?: boolean;
+  expects_ack?: boolean;
+  thread_id?: string;
+  reply_to_msg_id?: string;
+}
+
+export interface ReplyMessageInput {
+  from_peer_id: string;
+  msg_id: string;
+  body: string;
+  subject?: string;
+  attachments?: Attachment[];
+  delivery_mode?: DeliveryMode;
+  requires_reply?: boolean;
+  expects_ack?: boolean;
+}
+
+export interface DispatchResult {
+  message: Message;
+  from_peer: Peer;
+  to_peer: Peer;
+  push_attempted: boolean;
+  push_succeeded: boolean;
+  delivery_channel: string;
+  warning?: string;
+}
+
+export interface BroadcastMessageInput {
+  from_peer_id: string;
+  to?: string[];
+  project?: string;
+  tag?: string;
+  agent_kind?: AgentKind;
+  all?: boolean;
+  exclude?: string[];
+  subject?: string;
+  body: string;
+  attachments?: Attachment[];
+  delivery_mode?: DeliveryMode;
+  requires_reply?: boolean;
+  expects_ack?: boolean;
+  thread_id?: string;
+}
+
+export interface BroadcastResult {
+  thread_id: string;
+  from_peer: Peer;
+  recipient_count: number;
+  results: DispatchResult[];
+}
+
+export interface ProjectRecord {
+  project_name: string;
+  agent_kind: AgentKind;
+  native_project_id: string;
+  workspace_path: string | null;
+  updated_at: string;
+}
+
+export type SpawnStatus = "pending" | "spawning" | "completed" | "failed";
+
+export interface SpawnRequest {
+  spawn_id: string;
+  from_peer_id: string;
+  agent_kind: AgentKind;
+  project_name: string;
+  native_project_id: string;
+  workspace_path: string | null;
+  alias: string | null;
+  role: string | null;
+  tags: string[];
+  title: string | null;
+  provider: string | null;
+  model: string | null;
+  effort: ReasoningEffort | null;
+  permission_mode: ClaudePermissionMode | null;
+  msg_id: string;
+  thread_id: string;
+  status: SpawnStatus;
+  result_peer_id: string | null;
+  result_native_id: string | null;
+  error: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface SpawnConversationInput {
+  from_peer_id: string;
+  project?: string;
+  workspace_path?: string;
+  agent_kind?: AgentKind;
+  alias?: string;
+  role?: string;
+  tags?: string[];
+  title?: string;
+  provider?: string;
+  model?: string;
+  effort?: ReasoningEffort;
+  permission_mode?: ClaudePermissionMode;
+  subject?: string;
+  prompt: string;
+  attachments?: Attachment[];
+  requires_reply?: boolean;
+  expects_ack?: boolean;
+  thread_id?: string;
+}
+
+export interface SpawnAdapterResult {
+  ok: boolean;
+  native_id?: string;
+  channel: string;
+  detail?: string;
+  error?: string;
+}
+
+export interface SpawnResult {
+  spawn: SpawnRequest;
+  message: Message;
+  from_peer: Peer;
+  new_peer: Peer | null;
+  executed: boolean;
+  succeeded: boolean;
+  channel: string;
+  warning?: string;
+}
+
+export interface PushResult {
+  ok: boolean;
+  channel: string;
+  detail?: string;
+  error?: string;
+}
+
+export interface AgentAdapter {
+  readonly kind: AgentKind;
+  canPush(peer: Peer): Promise<boolean> | boolean;
+  push(
+    peer: Peer,
+    message: Message,
+    fromPeer: Peer | null,
+  ): Promise<PushResult>;
+  canSpawn?(): Promise<boolean> | boolean;
+  spawn?(params: {
+    native_project_id: string;
+    workspace_path?: string | null;
+    title?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    effort?: ReasoningEffort | null;
+    permission_mode?: ClaudePermissionMode | null;
+    message: Message;
+    fromPeer: Peer | null;
+    project_name: string;
+    alias?: string | null;
+  }): Promise<SpawnAdapterResult>;
+  inspectPeer?(nativeId: string): Promise<Record<string, unknown> | null>;
+}
+
+export interface ClaudeHookInput {
+  session_id?: string;
+  transcript_path?: string | null;
+  cwd?: string;
+  permission_mode?: string;
+  hook_event_name?: string;
+  source?: string;
+  model?: string;
+  prompt?: string;
+  user_prompt?: string;
+  stop_hook_active?: boolean;
+  agent_id?: string;
+  agent_type?: string;
+  parent_agent_id?: string;
+  caller_session_id?: string;
+  effort?: string;
+  reason?: string;
+}
+
+export interface CodexHookInput {
+  session_id?: string;
+  transcript_path?: string | null;
+  cwd?: string;
+  hook_event_name?: string;
+  model?: string;
+  source?: string;
+  prompt?: string;
+  turn_id?: string;
+  stop_hook_active?: boolean;
+  last_assistant_message?: string | null;
+}
+
+export interface AntigravityHookInput {
+  conversationId?: string;
+  workspacePaths?: string[];
+  transcriptPath?: string;
+  artifactDirectoryPath?: string;
+  modelName?: string;
+  lastUserInput?: string;
+  hookEventName?: string;
+  cwd?: string;
+  invocationNum?: number;
+  initialNumSteps?: number;
+  executionNum?: number;
+  terminationReason?: string;
+  error?: string;
+  fullyIdle?: boolean;
+  continuationActive?: boolean;
+}

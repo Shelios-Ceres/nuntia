@@ -1,0 +1,37 @@
+{
+  "nuntia-relay": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-runner.mjs session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-runner.mjs pre-invocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-runner.mjs stop",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*mcp.*|.*nuntia.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hook-runner.mjs post-tool-use",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

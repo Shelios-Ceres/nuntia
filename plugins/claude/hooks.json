@@ -1,0 +1,56 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__NUNTIA_NODE_BIN__ \"__NUNTIA_CLAUDE_HOOK__\" session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__NUNTIA_NODE_BIN__ \"__NUNTIA_CLAUDE_HOOK__\" user-prompt-submit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__NUNTIA_NODE_BIN__ \"__NUNTIA_CLAUDE_HOOK__\" stop",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "__NUNTIA_NODE_BIN__ \"__NUNTIA_CLAUDE_HOOK__\" stop-rewake",
+            "timeout": 260,
+            "asyncRewake": true,
+            "rewakeMessage": "Nuntia relay message(s) arrived while your session was idle. Inspect and process carefully, follow requires_reply rules, and continue or return cleanly:",
+            "rewakeSummary": "Nuntia relay message arrived"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__NUNTIA_NODE_BIN__ \"__NUNTIA_CLAUDE_HOOK__\" session-end",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

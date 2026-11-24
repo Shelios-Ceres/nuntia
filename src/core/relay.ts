@@ -1,0 +1,1270 @@
+import fs from "node:fs";
+import path from "node:path";
+import { AntigravityAdapter } from "../adapters/antigravity.js";
+import {
+  discoverClaudeSessions,
+  resolveClaudePermissionMode,
+} from "../adapters/claude.js";
+import {
+  cleanWindowsExtendedPath,
+  discoverCodexThreads,
+} from "../adapters/codex.js";
+import { discoverT3CodeState } from "../adapters/t3code.js";
+import { AdapterRegistry } from "../adapters/registry.js";
+import {
+  canonicalPeerId,
+  deriveProjectName,
+  NuntiaStore,
+  parseCanonicalPeerId,
+} from "./db.js";
+import { isDispatcherAlive } from "./dispatcher.js";
+import {
+  isReasoningEffort,
+  REASONING_EFFORTS,
+  type AgentKind,
+  type BroadcastMessageInput,
+  type BroadcastResult,
+  type ClaudePermissionMode,
+  type DeliveryMode,
+  type DispatchResult,
+  type Message,
+  type Peer,
+  type ProjectRecord,
+  type ReasoningEffort,
+  type ReplyMessageInput,
+  type SendMessageInput,
+  type SpawnConversationInput,
+  type SpawnRequest,
+  type SpawnResult,
+  type UpsertPeerInput,
+} from "./types.js";
+
+export interface RelayOptions {
+  store?: NuntiaStore;
+  adapters?: AdapterRegistry;
+  maxThreadHops?: number;
+}
+
+const DEFAULT_MAX_THREAD_HOPS = Number(process.env.NUNTIA_MAX_HOPS ?? 8) || 8;
+
+export class NuntiaRelay {
+  readonly store: NuntiaStore;
+  readonly adapters: AdapterRegistry;
+  readonly maxThreadHops: number;
+
+  // Per-peer serialization queue (inspired by Codex App Server per-thread serialization)
+  private readonly peerQueues = new Map<string, Promise<unknown>>();
+
+  constructor(options?: RelayOptions) {
+    this.store = options?.store ?? new NuntiaStore();
+    this.adapters = options?.adapters ?? new AdapterRegistry();
+    this.maxThreadHops = options?.maxThreadHops ?? DEFAULT_MAX_THREAD_HOPS;
+  }
+
+  close(): void {
+    this.store.close();
+  }
+
+  registerPeer(input: UpsertPeerInput): Peer {
+    return this.store.upsertPeer(input);
+  }
+
+  resolvePeerIdentityForRegistration(
+    sessionOrPeerId: string,
+    defaultAgent: AgentKind = "antigravity",
+    options?: { explicitAgentKind?: AgentKind },
+  ): { agent_kind: AgentKind; native_id: string } {
+    const sid = sessionOrPeerId.trim().replace(/^@+/, "");
+    if (!sid) {
+      throw new Error(
+        "Missing session_id / peer_id. Pass your current conversation ID so Nuntia can accurately identify the peer.",
+      );
+    }
+
+    const parsed = parseCanonicalPeerId(sid);
+
+    // 1. Canonical peer_id (`<AgentKind>:<native_id>`)
+    if (parsed) {
+      if (parsed.agent_kind !== "t3code") {
+        const hostedOwner = this.store.resolveOwnerPeerForProvider(
+          parsed.native_id,
+          parsed.agent_kind,
+        );
+        if (hostedOwner) {
+          return { agent_kind: "t3code", native_id: hostedOwner.native_id };
+        }
+      }
+      return parsed;
+    }
+
+    // 2. Hosted provider UUID or bare T3 Code thread ID (e.g. `mcp:<uuid>`) already known as a T3 owner/binding
+    const hostedOwner = this.store.resolveOwnerPeerForProvider(sid);
+    if (hostedOwner) {
+      return { agent_kind: "t3code", native_id: hostedOwner.native_id };
+    }
+
+    // 3. Bare T3 Code MCP thread ID (`mcp:<uuid>`) even before statev2.sqlite sync
+    if (sid.startsWith("mcp:")) {
+      return { agent_kind: "t3code", native_id: sid };
+    }
+
+    // 4. Zero-latency T3CODE_THREAD_ID env promotion for hosted provider UUIDs or raw T3 thread IDs
+    const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
+    if (envT3ThreadId) {
+      const ownerPeerId = canonicalPeerId("t3code", envT3ThreadId);
+      if (sid !== envT3ThreadId) {
+        const providerKind =
+          options?.explicitAgentKind && options.explicitAgentKind !== "t3code"
+            ? options.explicitAgentKind
+            : defaultAgent !== "t3code"
+              ? defaultAgent
+              : "antigravity";
+        this.store.upsertPeerBinding(providerKind, sid, ownerPeerId);
+      }
+      return { agent_kind: "t3code", native_id: envT3ThreadId };
+    }
+
+    // 5. Existing peer with exact native_id when caller didn't force a different explicit kind
+    if (!options?.explicitAgentKind) {
+      const existingByNative = this.store.getPeerByNativeId(sid);
+      if (existingByNative) {
+        return {
+          agent_kind: existingByNative.agent_kind,
+          native_id: existingByNative.native_id,
+        };
+      }
+    }
+
+    return {
+      agent_kind: options?.explicitAgentKind ?? defaultAgent,
+      native_id: sid,
+    };
+  }
+
+  resolveSenderPeer(sessionOrPeerId: string, defaultAgent: AgentKind = "antigravity"): Peer {
+    const trimmed = sessionOrPeerId.trim();
+    if (!trimmed) {
+      throw new Error(
+        "Missing session_id / peer_id. Pass your current conversation ID so Nuntia can accurately identify the sender.",
+      );
+    }
+
+    const parsed = parseCanonicalPeerId(trimmed);
+
+    // If this inner Antigravity/Codex session is hosted inside a T3 Code thread,
+    // or caller passed a T3 Code thread ID (canonical or raw like `mcp:<uuid>`),
+    // automatically promote identity to the owning first-class `t3code:<appThreadId>` peer!
+    const boundOwner = this.store.resolveOwnerPeerForProvider(trimmed);
+    if (boundOwner) return boundOwner;
+
+    const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
+    if (
+      envT3ThreadId &&
+      !parsed &&
+      (trimmed === envT3ThreadId || !trimmed.startsWith("mcp:"))
+    ) {
+      const t3PeerId = canonicalPeerId("t3code", envT3ThreadId);
+      const t3Owner =
+        this.store.getPeerById(t3PeerId) ??
+        this.store.upsertPeer({
+          agent_kind: "t3code",
+          native_id: envT3ThreadId,
+          status: "active",
+        });
+      if (trimmed !== envT3ThreadId) {
+        this.store.upsertPeerBinding(defaultAgent, trimmed, t3Owner.peer_id);
+      }
+      return t3Owner;
+    }
+
+    const existing = this.store.resolvePeer(trimmed);
+    if (existing) return existing;
+
+    // Auto-register if caller passes a canonical peer_id (`<AgentKind>:<native_id>`)
+    if (parsed) {
+      return this.store.upsertPeer({
+        agent_kind: parsed.agent_kind,
+        native_id: parsed.native_id,
+        status: "active",
+      });
+    }
+
+    const inferredKind: AgentKind = trimmed.startsWith("mcp:")
+      ? "t3code"
+      : defaultAgent;
+
+    return this.store.upsertPeer({
+      agent_kind: inferredKind,
+      native_id: trimmed,
+      status: "active",
+    });
+  }
+
+  private enqueueForPeer<T>(peerId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.peerQueues.get(peerId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(task);
+    const tail = next.finally(() => {
+      if (this.peerQueues.get(peerId) === tail) {
+        this.peerQueues.delete(peerId);
+      }
+    });
+    this.peerQueues.set(peerId, tail);
+    return next;
+  }
+
+  async send(input: SendMessageInput): Promise<DispatchResult> {
+    const fromPeer = this.resolveSenderPeer(input.from_peer_id);
+    const toPeer = this.store.resolvePeer(input.to);
+    if (!toPeer) {
+      const known = this.store
+        .listPeers({ limit: 10 })
+        .map((p) => `@${p.qualified_alias} (${p.peer_id})`)
+        .join(", ");
+      throw new Error(
+        `Target peer "${input.to}" not found. Known peers: ${known || "(none)"}. Call nuntia_list_peers first.`,
+      );
+    }
+
+    if (toPeer.peer_id === fromPeer.peer_id) {
+      throw new Error(
+        `Refusing to send a message to yourself (${fromPeer.peer_id}). Specify a different target peer.`,
+      );
+    }
+
+    // Compute hop count for safety-valve loop guard (only tracks reply-chain depth
+    // so fan-out broadcasts sharing a thread_id never falsely trigger the guard)
+    let hopCount = 0;
+    let resolvedThreadId = input.thread_id;
+    if (input.reply_to_msg_id) {
+      const parent = this.store.getMessageById(input.reply_to_msg_id);
+      if (parent) {
+        hopCount = parent.hop_count + 1;
+        resolvedThreadId = resolvedThreadId ?? parent.thread_id;
+      }
+    }
+
+    const requestedMode: DeliveryMode = input.delivery_mode ?? "wake";
+    const loopGuardTriggered =
+      requestedMode !== "queue" && hopCount >= this.maxThreadHops;
+    const effectiveMode: DeliveryMode = loopGuardTriggered
+      ? "queue"
+      : requestedMode;
+
+    const subject =
+      input.subject?.trim() ||
+      input.body.trim().split(/\r?\n/, 1)[0]?.slice(0, 80) ||
+      "Nuntia Message";
+
+    const created = this.store.createMessage({
+      thread_id: resolvedThreadId,
+      reply_to_msg_id: input.reply_to_msg_id ?? null,
+      from_peer_id: fromPeer.peer_id,
+      to_peer_id: toPeer.peer_id,
+      delivery_mode: effectiveMode,
+      subject,
+      body_verbatim: input.body,
+      attachments: input.attachments ?? [],
+      // One-way non-realtime dispatch by default!
+      requires_reply: input.requires_reply ?? false,
+      expects_ack: input.expects_ack ?? true,
+      hop_count: hopCount,
+      loop_guard_triggered: loopGuardTriggered,
+    });
+
+    if (effectiveMode === "queue") {
+      this.store.appendDeliveryLog(
+        created.msg_id,
+        "mailbox",
+        "queued",
+        loopGuardTriggered
+          ? `Loop guard triggered (hop_count=${hopCount} >= max=${this.maxThreadHops}); downgraded to queue.`
+          : "Queued in mailbox without immediate push.",
+      );
+      return {
+        message: this.store.getMessageById(created.msg_id)!,
+        from_peer: fromPeer,
+        to_peer: toPeer,
+        push_attempted: false,
+        push_succeeded: false,
+        delivery_channel: "mailbox",
+        warning: loopGuardTriggered
+          ? `Thread reached max auto-wake hops (${this.maxThreadHops}); message was saved to mailbox (queue mode) instead of waking target.`
+          : undefined,
+      };
+    }
+
+    // Per-target serialized delivery
+    return this.enqueueForPeer(toPeer.peer_id, async () => {
+      return this.deliverMessageInternal(created, fromPeer, toPeer);
+    });
+  }
+
+  private async deliverMessageInternal(
+    message: Message,
+    fromPeer: Peer | null,
+    toPeer: Peer,
+  ): Promise<DispatchResult> {
+    const sender = fromPeer ?? this.store.getPeerById(message.from_peer_id) ?? {
+      peer_id: message.from_peer_id,
+      agent_kind: "custom" as const,
+      native_id: message.from_peer_id,
+      project_name: "global",
+      alias: message.from_peer_id,
+      qualified_alias: `global/${message.from_peer_id}`,
+      topic: null,
+      role: null,
+      summary: null,
+      tags: [],
+      workspace_path: null,
+      cwd: null,
+      model: null,
+      last_user_input: null,
+      status: "offline" as const,
+      created_at: message.created_at,
+      last_seen_at: message.created_at,
+      metadata: {},
+    };
+
+    const adapter = this.adapters.get(toPeer.agent_kind);
+    if (!adapter || !(await adapter.canPush(toPeer))) {
+      const msg = `No active push adapter available for agent_kind="${toPeer.agent_kind}". Message persisted in mailbox for Hook/MCP pickup.`;
+      this.store.appendDeliveryLog(message.msg_id, "mailbox", "queued", msg);
+      return {
+        message: this.store.getMessageById(message.msg_id)!,
+        from_peer: sender,
+        to_peer: toPeer,
+        push_attempted: false,
+        push_succeeded: false,
+        delivery_channel: "mailbox",
+        warning: msg,
+      };
+    }
+
+    this.store.markMessageDelivering(message.msg_id);
+    const pushRes = await adapter.push(toPeer, message, fromPeer);
+    if (pushRes.ok) {
+      const updated = this.store.markMessageDelivered(
+        message.msg_id,
+        pushRes.channel,
+        pushRes.detail,
+      );
+      return {
+        message: updated,
+        from_peer: sender,
+        to_peer: toPeer,
+        push_attempted: true,
+        push_succeeded: true,
+        delivery_channel: pushRes.channel,
+      };
+    }
+
+    const failed = this.store.markMessageFailed(
+      message.msg_id,
+      pushRes.channel,
+      pushRes.error ?? "Push failed",
+    );
+    return {
+      message: failed,
+      from_peer: sender,
+      to_peer: toPeer,
+      push_attempted: true,
+      push_succeeded: false,
+      delivery_channel: pushRes.channel,
+      warning: `Push via ${pushRes.channel} failed (${pushRes.error ?? "unknown error"}). Message remains durably queued in mailbox for dispatcher/Hook pickup.`,
+    };
+  }
+
+  /**
+   * Flushes any queued wake/interrupt messages (e.g. written by an MCP server
+   * running without LS env vars, or by an external agent like Codex) using the
+   * current process's active push adapters.
+   */
+  async flushPending(
+    agentKind?: AgentKind,
+    options?: { excludeToPeerId?: string },
+  ): Promise<DispatchResult[]> {
+    const pending = this.store.getPendingWakeMessages(agentKind, 20);
+    const results: DispatchResult[] = [];
+    for (const msg of pending) {
+      if (options?.excludeToPeerId && msg.to_peer_id === options.excludeToPeerId) {
+        continue;
+      }
+      const toPeer = this.store.getPeerById(msg.to_peer_id);
+      if (!toPeer) continue;
+      const fromPeer = this.store.getPeerById(msg.from_peer_id);
+      const res = await this.enqueueForPeer(toPeer.peer_id, () =>
+        this.deliverMessageInternal(msg, fromPeer, toPeer),
+      );
+      results.push(res);
+    }
+    return results;
+  }
+
+  async reply(input: ReplyMessageInput): Promise<DispatchResult> {
+    const original = this.store.getMessageById(input.msg_id);
+    if (!original) {
+      throw new Error(`Original message "${input.msg_id}" not found.`);
+    }
+
+    const fromPeer = this.resolveSenderPeer(input.from_peer_id);
+    const subject =
+      input.subject?.trim() ||
+      (original.subject.startsWith("Re: ")
+        ? original.subject
+        : `Re: ${original.subject}`);
+
+    // Mark original as replied (+ acked) before dispatching reply
+    this.store.markMessageReplied(original.msg_id);
+
+    // One-shot reply: defaults to requires_reply=false so conversation closes cleanly!
+    return this.send({
+      from_peer_id: fromPeer.peer_id,
+      to: original.from_peer_id,
+      subject,
+      body: input.body,
+      attachments: input.attachments,
+      delivery_mode: input.delivery_mode ?? "wake",
+      requires_reply: input.requires_reply ?? false,
+      expects_ack: input.expects_ack ?? true,
+      thread_id: original.thread_id,
+      reply_to_msg_id: original.msg_id,
+    });
+  }
+
+  async broadcast(input: BroadcastMessageInput): Promise<BroadcastResult> {
+    const fromPeer = this.resolveSenderPeer(input.from_peer_id);
+
+    const hasExplicitTargets = Array.isArray(input.to) && input.to.length > 0;
+    const hasFilter =
+      Boolean(input.project?.trim()) ||
+      Boolean(input.tag?.trim()) ||
+      Boolean(input.all);
+
+    if (!hasExplicitTargets && !hasFilter) {
+      throw new Error(
+        "Broadcast requires at least one target selector: `to` (array of handles/IDs), `project`, `tag`, or `all: true`.",
+      );
+    }
+
+    // Resolve exclusions first
+    const excludedIds = new Set<string>([fromPeer.peer_id]);
+    for (const ex of input.exclude ?? []) {
+      const resolved = this.store.resolvePeer(ex);
+      if (resolved) excludedIds.add(resolved.peer_id);
+    }
+
+    // Resolve all targets BEFORE sending any message (fail-fast on typo/ambiguity)
+    const targetMap = new Map<string, Peer>();
+
+    if (hasExplicitTargets) {
+      for (const rawTarget of input.to!) {
+        const peer = this.store.resolvePeer(rawTarget);
+        if (!peer) {
+          const known = this.store
+            .listPeers({ limit: 10 })
+            .map((p) => `@${p.qualified_alias} (${p.peer_id})`)
+            .join(", ");
+          throw new Error(
+            `Broadcast target "${rawTarget}" not found. No messages were sent. Known peers: ${known || "(none)"}.`,
+          );
+        }
+        if (input.agent_kind && peer.agent_kind !== input.agent_kind) {
+          continue;
+        }
+        if (!excludedIds.has(peer.peer_id)) {
+          targetMap.set(peer.peer_id, peer);
+        }
+      }
+    }
+
+    if (hasFilter) {
+      const candidates = this.store.listPeers({
+        agent_kind: input.agent_kind,
+        limit: 200,
+      });
+      const projWanted = input.project?.trim().toLowerCase();
+      const tagWanted = input.tag?.trim().toLowerCase();
+
+      for (const peer of candidates) {
+        if (excludedIds.has(peer.peer_id)) continue;
+        if (projWanted && peer.project_name.toLowerCase() !== projWanted) {
+          continue;
+        }
+        if (
+          tagWanted &&
+          !peer.tags.some((t) => t.trim().toLowerCase() === tagWanted)
+        ) {
+          continue;
+        }
+        targetMap.set(peer.peer_id, peer);
+      }
+    }
+
+    const targets = Array.from(targetMap.values());
+    if (targets.length === 0) {
+      throw new Error(
+        "No matching recipients found for broadcast (excluding sender). Check `nuntia_list_peers`.",
+      );
+    }
+
+    const subject =
+      input.subject?.trim() ||
+      input.body.trim().split(/\r?\n/, 1)[0]?.slice(0, 80) ||
+      "Nuntia Broadcast";
+
+    // Share one thread across all recipients so the broadcast can be audited as one unit
+    const thread = this.store.ensureThread({
+      thread_id: input.thread_id,
+      subject,
+      created_by: fromPeer.peer_id,
+    });
+
+    const results = await Promise.all(
+      targets.map((target) =>
+        this.send({
+          from_peer_id: fromPeer.peer_id,
+          to: target.peer_id,
+          subject,
+          body: input.body,
+          attachments: input.attachments,
+          delivery_mode: input.delivery_mode ?? "wake",
+          requires_reply: input.requires_reply ?? false,
+          expects_ack: input.expects_ack ?? true,
+          thread_id: thread.thread_id,
+        }),
+      ),
+    );
+
+    return {
+      thread_id: thread.thread_id,
+      from_peer: fromPeer,
+      recipient_count: results.length,
+      results,
+    };
+  }
+
+  ack(msgId: string, note?: string): Message {
+    const existing = this.store.getMessageById(msgId);
+    if (!existing) {
+      throw new Error(`Message "${msgId}" not found.`);
+    }
+    // Silent ACK: updates local DB only, NEVER wakes sender!
+    return this.store.markMessageAcked(msgId, note);
+  }
+
+  whoami(sessionOrPeerId: string, defaultAgent: AgentKind = "antigravity"): {
+    peer: Peer;
+    unread_count: number;
+  } {
+    const peer = this.resolveSenderPeer(sessionOrPeerId, defaultAgent);
+    const unreadCount = this.store.countUnread(peer.peer_id);
+    return { peer, unread_count: unreadCount };
+  }
+
+  /**
+   * Inspects registered Antigravity peers via `agentapi get-conversation-metadata`
+   * to automatically cache `project_name <-> projectId` mappings for `nuntia_spawn`.
+   */
+  async syncAntigravityProjects(): Promise<ProjectRecord[]> {
+    const adapter = this.adapters.get("antigravity");
+    if (!adapter?.inspectPeer || !adapter.canSpawn || !(await adapter.canSpawn())) {
+      return this.store.listProjects("antigravity");
+    }
+
+    const peers = this.store.listPeers({ agent_kind: "antigravity", limit: 100 });
+    const knownProjects = new Set(
+      this.store
+        .listProjects("antigravity")
+        .map((p) => p.project_name.toLowerCase()),
+    );
+
+    for (const peer of peers) {
+      const hasMetaProjectId =
+        typeof peer.metadata.projectId === "string" &&
+        peer.metadata.projectId.trim().length > 0;
+      const alreadyKnown =
+        knownProjects.has(peer.project_name.toLowerCase()) && hasMetaProjectId;
+      if (alreadyKnown) continue;
+
+      const meta = await adapter.inspectPeer(peer.native_id);
+      const { projectId, workspacePath } =
+        AntigravityAdapter.extractProjectInfo(meta);
+      if (!projectId) continue;
+
+      const ws = workspacePath ?? peer.workspace_path ?? peer.cwd;
+      const proj = this.store.upsertProject({
+        project_name: peer.project_name,
+        agent_kind: "antigravity",
+        native_project_id: projectId,
+        workspace_path: ws,
+      });
+      knownProjects.add(proj.project_name.toLowerCase());
+
+      if (!hasMetaProjectId) {
+        this.store.upsertPeer({
+          agent_kind: "antigravity",
+          native_id: peer.native_id,
+          metadata: { projectId },
+        });
+      }
+    }
+
+    return this.store.listProjects("antigravity");
+  }
+
+  /**
+   * Read-only sync of recent active Codex threads from `~/.codex/state_5.sqlite`
+   * into Nuntia's peer registry (never modifies Codex's database, never clobbers
+   * custom Nuntia aliases already assigned by the user).
+   */
+  syncCodexPeers(options?: {
+    codexHome?: string;
+    limit?: number;
+    maxAgeHours?: number;
+  }): Peer[] {
+    const discovered = discoverCodexThreads(options);
+    const synced: Peer[] = [];
+
+    for (const thread of discovered) {
+      const peerId = canonicalPeerId("codex", thread.id);
+      const existing = this.store.getPeerById(peerId);
+      const cwd = thread.cwd;
+      const projectName = deriveProjectName(cwd, cwd, existing?.project_name);
+
+      // Pick a nice initial alias from Codex's UI thread name if this peer is brand new
+      // and the UI name is short/clean & unused in that project.
+      let initialAlias: string | undefined;
+      if (!existing && thread.name && thread.name.length <= 40) {
+        const conflict = this.store.isAliasTakenInProject(projectName, thread.name);
+        if (!conflict) {
+          initialAlias = thread.name;
+        }
+      }
+
+      const derivedTopic =
+        thread.name || thread.first_user_message || thread.title || undefined;
+
+      const peer = this.store.upsertPeer({
+        agent_kind: "codex",
+        native_id: thread.id,
+        project_name: existing?.project_name ?? projectName,
+        alias: initialAlias,
+        topic: existing?.topic ? undefined : derivedTopic,
+        workspace_path: cwd ?? existing?.workspace_path ?? null,
+        cwd: cwd ?? existing?.cwd ?? null,
+        model: thread.model ?? existing?.model ?? null,
+        status: existing?.status ?? "idle",
+        metadata: {
+          codexName: thread.name,
+          codexSource: thread.source,
+          codexUpdatedAt: thread.updated_at_iso,
+        },
+      });
+
+      if (cwd) {
+        this.store.upsertProject({
+          project_name: peer.project_name,
+          agent_kind: "codex",
+          native_project_id: cwd,
+          workspace_path: cwd,
+        });
+      }
+
+      synced.push(peer);
+    }
+
+    return synced;
+  }
+
+  /**
+   * Read-only sync of live Claude Code / Claude Desktop sessions and recent root
+   * transcript sessions (excluding `/subagents/` and sidechains).
+   */
+  syncClaudePeers(options?: {
+    configDir?: string;
+    limit?: number;
+    maxAgeHours?: number;
+    isPidAlive?: (pid: number) => boolean;
+  }): Peer[] {
+    const discovered = discoverClaudeSessions(options);
+    const synced: Peer[] = [];
+
+    for (const session of discovered) {
+      const peerId = canonicalPeerId("claude", session.id);
+      const existing = this.store.getPeerById(peerId);
+      const cwd = session.cwd;
+      const projectName = deriveProjectName(cwd, cwd, existing?.project_name);
+
+      let initialAlias: string | undefined;
+      if (!existing && session.name && session.name.length <= 40) {
+        const conflict = this.store.isAliasTakenInProject(projectName, session.name);
+        if (!conflict) {
+          initialAlias = session.name;
+        }
+      }
+
+      const derivedTopic =
+        session.name || session.first_user_message || session.title || undefined;
+
+      const resolvedStatus = session.is_live
+        ? session.live_status === "busy"
+          ? "active"
+          : "idle"
+        : (existing?.status ?? "idle");
+
+      const peer = this.store.upsertPeer({
+        agent_kind: "claude",
+        native_id: session.id,
+        project_name: existing?.project_name ?? projectName,
+        alias: initialAlias,
+        topic: existing?.topic ? undefined : derivedTopic,
+        workspace_path: cwd ?? existing?.workspace_path ?? null,
+        cwd: cwd ?? existing?.cwd ?? null,
+        model: session.model ?? existing?.model ?? null,
+        status: resolvedStatus,
+        metadata: {
+          claudeName: session.name,
+          claudeEntrypoint: session.entrypoint,
+          claudeLivePid: session.live_pid,
+          claudeResumable: !session.is_live,
+          claudeUpdatedAt: session.updated_at_iso,
+        },
+      });
+
+      if (cwd) {
+        this.store.upsertProject({
+          project_name: peer.project_name,
+          agent_kind: "claude",
+          native_project_id: cwd,
+          workspace_path: cwd,
+        });
+      }
+
+      synced.push(peer);
+    }
+
+    return synced;
+  }
+
+  /**
+   * Read-only sync of T3 Code projects, active user threads (excluding internal
+   * delegated-task subagents), and `nativeThreadRef` provider bindings from
+   * `~/.t3/userdata/statev2.sqlite`.
+   */
+  syncT3CodePeers(options?: {
+    t3Home?: string;
+    limit?: number;
+  }): {
+    projects: ProjectRecord[];
+    peers: Peer[];
+    bindings_count: number;
+  } {
+    const state = discoverT3CodeState(options);
+    const syncedProjects: ProjectRecord[] = [];
+    const syncedPeers: Peer[] = [];
+
+    for (const p of state.projects) {
+      const proj = this.store.upsertProject({
+        project_name: p.title || deriveProjectName(p.workspace_root, null, null),
+        agent_kind: "t3code",
+        native_project_id: p.project_id,
+        workspace_path: p.workspace_root,
+      });
+      syncedProjects.push(proj);
+    }
+
+    for (const t of state.threads) {
+      const peerId = canonicalPeerId("t3code", t.thread_id);
+      const existing = this.store.getPeerById(peerId);
+      const projectName = deriveProjectName(
+        t.workspace_root,
+        null,
+        existing?.project_name ?? t.project_title,
+      );
+
+      let initialAlias: string | undefined;
+      if (!existing && t.title && t.title.length <= 40) {
+        const conflict = this.store.isAliasTakenInProject(projectName, t.title);
+        if (!conflict) {
+          initialAlias = t.title;
+        }
+      }
+
+      const peer = this.store.upsertPeer({
+        agent_kind: "t3code",
+        native_id: t.thread_id,
+        project_name: existing?.project_name ?? projectName,
+        alias: initialAlias,
+        topic: existing?.topic ? undefined : (t.title ?? undefined),
+        workspace_path: t.workspace_root ?? existing?.workspace_path ?? null,
+        cwd: t.workspace_root ?? existing?.cwd ?? null,
+        model: t.model ?? existing?.model ?? null,
+        status: t.status,
+        metadata: {
+          t3ProjectId: t.project_id,
+          t3Title: t.title,
+          hostedProvider: t.provider_instance_id,
+          t3UpdatedAt: t.updated_at,
+        },
+      });
+      syncedPeers.push(peer);
+    }
+
+    let bindingsCount = 0;
+    for (const b of state.bindings) {
+      const ownerPeerId = canonicalPeerId("t3code", b.t3_thread_id);
+      if (this.store.getPeerById(ownerPeerId)) {
+        this.store.upsertPeerBinding(
+          b.provider_kind,
+          b.provider_native_id,
+          ownerPeerId,
+        );
+        bindingsCount += 1;
+      }
+    }
+
+    return {
+      projects: syncedProjects,
+      peers: syncedPeers,
+      bindings_count: bindingsCount,
+    };
+  }
+
+  private async executeSpawnRequest(req: SpawnRequest): Promise<SpawnResult> {
+    const fromPeer = this.store.getPeerById(req.from_peer_id) ?? {
+      peer_id: req.from_peer_id,
+      agent_kind: req.agent_kind,
+      native_id: req.from_peer_id,
+      project_name: req.project_name,
+      alias: req.from_peer_id,
+      qualified_alias: `${req.project_name}/${req.from_peer_id}`,
+      topic: null,
+      role: null,
+      summary: null,
+      tags: [],
+      workspace_path: null,
+      cwd: null,
+      model: null,
+      last_user_input: null,
+      status: "active" as const,
+      created_at: req.created_at,
+      last_seen_at: req.created_at,
+      metadata: {},
+    };
+
+    const message = this.store.getMessageById(req.msg_id);
+    if (!message) {
+      const failed = this.store.markSpawnFailed(
+        req.spawn_id,
+        `Initial message ${req.msg_id} not found.`,
+      );
+      throw new Error(failed.error ?? "Initial message not found");
+    }
+
+    const adapter = this.adapters.get(req.agent_kind);
+    if (!adapter?.spawn || !adapter.canSpawn || !(await adapter.canSpawn())) {
+      return {
+        spawn: req,
+        message,
+        from_peer: fromPeer,
+        new_peer: null,
+        executed: false,
+        succeeded: false,
+        channel: "spawn_queue",
+        warning: `Spawn adapter for "${req.agent_kind}" is unavailable in this process; request queued (${req.spawn_id}) for Sidecar/CLI flush.`,
+      };
+    }
+
+    if (!this.store.claimSpawnRequest(req.spawn_id)) {
+      const latest = this.store.getSpawnRequest(req.spawn_id) ?? req;
+      const newPeer = latest.result_peer_id
+        ? this.store.getPeerById(latest.result_peer_id)
+        : null;
+      return {
+        spawn: latest,
+        message: this.store.getMessageById(req.msg_id) ?? message,
+        from_peer: fromPeer,
+        new_peer: newPeer,
+        executed: latest.status === "completed" || latest.status === "failed",
+        succeeded: latest.status === "completed",
+        channel: `${req.agent_kind}:spawn`,
+        warning: latest.error ?? undefined,
+      };
+    }
+
+    const res = await adapter.spawn({
+      native_project_id: req.native_project_id,
+      workspace_path: req.workspace_path,
+      title: req.title,
+      provider: req.provider,
+      model: req.model,
+      effort: req.effort,
+      permission_mode: req.permission_mode,
+      message,
+      fromPeer,
+      project_name: req.project_name,
+      alias: req.alias,
+    });
+
+    if (!res.ok || !res.native_id) {
+      const errText = res.error ?? "Spawn failed without native_id";
+      const failedSpawn = this.store.markSpawnFailed(req.spawn_id, errText);
+      const failedMsg = this.store.markMessageFailed(
+        message.msg_id,
+        res.channel,
+        errText,
+      );
+      return {
+        spawn: failedSpawn,
+        message: failedMsg,
+        from_peer: fromPeer,
+        new_peer: null,
+        executed: true,
+        succeeded: false,
+        channel: res.channel,
+        warning: errText,
+      };
+    }
+
+    const newPeer = this.store.upsertPeer({
+      agent_kind: req.agent_kind,
+      native_id: res.native_id,
+      project_name: req.project_name,
+      alias: req.alias ?? undefined,
+      role: req.role ?? undefined,
+      tags: req.tags.length > 0 ? req.tags : undefined,
+      topic: req.title ?? message.subject,
+      workspace_path: req.workspace_path,
+      model: req.model ?? undefined,
+      status: "active",
+      metadata: {
+        projectId: req.native_project_id,
+        spawnedBy: req.from_peer_id,
+        spawnId: req.spawn_id,
+        ...(req.effort ? { reasoningEffort: req.effort } : {}),
+      },
+    });
+
+    this.store.updateMessageRecipient(message.msg_id, newPeer.peer_id);
+    const deliveredMsg = this.store.markMessageDelivered(
+      message.msg_id,
+      res.channel,
+      res.detail,
+    );
+    const completedSpawn = this.store.markSpawnCompleted(
+      req.spawn_id,
+      newPeer.peer_id,
+      res.native_id,
+    );
+
+    return {
+      spawn: completedSpawn,
+      message: deliveredMsg,
+      from_peer: fromPeer,
+      new_peer: newPeer,
+      executed: true,
+      succeeded: true,
+      channel: res.channel,
+    };
+  }
+
+  async flushPendingSpawns(agentKind?: AgentKind): Promise<SpawnResult[]> {
+    const pending = this.store.listPendingSpawnRequests(agentKind, 10);
+    const results: SpawnResult[] = [];
+    for (const req of pending) {
+      const res = await this.executeSpawnRequest(req);
+      results.push(res);
+    }
+    return results;
+  }
+
+  async spawn(
+    input: SpawnConversationInput,
+    options?: { waitForSidecarMs?: number },
+  ): Promise<SpawnResult> {
+    const agentKind: AgentKind = input.agent_kind ?? "antigravity";
+    const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
+    const requestedProject = input.project?.trim() || fromPeer.project_name;
+
+    // 1. Resolve target project -> native_project_id + workspace_path
+    let proj = this.store.resolveProject(requestedProject, agentKind);
+
+    if (agentKind === "codex") {
+      // Codex can spawn directly into any local directory (`-C <dir>`):
+      // priority: explicit workspace_path > cached codex project > cached project from any agent > caller workspace
+      const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
+      if (explicitWs) {
+        const resolvedWs = path.resolve(explicitWs);
+        if (!fs.existsSync(resolvedWs)) {
+          throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
+        }
+        const pName = deriveProjectName(resolvedWs, resolvedWs, input.project);
+        proj = this.store.upsertProject({
+          project_name: pName,
+          agent_kind: "codex",
+          native_project_id: resolvedWs,
+          workspace_path: resolvedWs,
+        });
+      } else if (!proj) {
+        // Also check if `requestedProject` is itself an existing local path
+        if (input.project && fs.existsSync(input.project.trim())) {
+          const resolvedWs = path.resolve(input.project.trim());
+          proj = this.store.upsertProject({
+            project_name: deriveProjectName(resolvedWs, resolvedWs, null),
+            agent_kind: "codex",
+            native_project_id: resolvedWs,
+            workspace_path: resolvedWs,
+          });
+        } else {
+          // Try syncing Codex projects or borrowing workspace_path from Antigravity's project registry!
+          this.syncCodexPeers({ limit: 40, maxAgeHours: 336 });
+          proj = this.store.resolveProject(requestedProject, "codex");
+          if (!proj) {
+            const agyProj = this.store.resolveProject(requestedProject, "antigravity");
+            const fallbackWs =
+              agyProj?.workspace_path ||
+              (requestedProject.toLowerCase() === fromPeer.project_name.toLowerCase()
+                ? fromPeer.workspace_path || fromPeer.cwd
+                : null);
+            if (fallbackWs && fs.existsSync(fallbackWs)) {
+              proj = this.store.upsertProject({
+                project_name: agyProj?.project_name ?? fromPeer.project_name,
+                agent_kind: "codex",
+                native_project_id: path.resolve(fallbackWs),
+                workspace_path: path.resolve(fallbackWs),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (agentKind === "claude") {
+      const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
+      if (explicitWs) {
+        const resolvedWs = path.resolve(explicitWs);
+        if (!fs.existsSync(resolvedWs)) {
+          throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
+        }
+        const pName = deriveProjectName(resolvedWs, resolvedWs, input.project);
+        proj = this.store.upsertProject({
+          project_name: pName,
+          agent_kind: "claude",
+          native_project_id: resolvedWs,
+          workspace_path: resolvedWs,
+        });
+      } else if (!proj) {
+        if (input.project && fs.existsSync(input.project.trim())) {
+          const resolvedWs = path.resolve(input.project.trim());
+          proj = this.store.upsertProject({
+            project_name: deriveProjectName(resolvedWs, resolvedWs, null),
+            agent_kind: "claude",
+            native_project_id: resolvedWs,
+            workspace_path: resolvedWs,
+          });
+        } else {
+          this.syncClaudePeers({ limit: 40, maxAgeHours: 336 });
+          proj = this.store.resolveProject(requestedProject, "claude");
+          if (!proj) {
+            const fallbackProj =
+              this.store.resolveProject(requestedProject, "antigravity") ??
+              this.store.resolveProject(requestedProject, "codex");
+            const fallbackWs =
+              fallbackProj?.workspace_path ||
+              (requestedProject.toLowerCase() === fromPeer.project_name.toLowerCase()
+                ? fromPeer.workspace_path || fromPeer.cwd
+                : null);
+            if (fallbackWs && fs.existsSync(fallbackWs)) {
+              proj = this.store.upsertProject({
+                project_name: fallbackProj?.project_name ?? fromPeer.project_name,
+                agent_kind: "claude",
+                native_project_id: path.resolve(fallbackWs),
+                workspace_path: path.resolve(fallbackWs),
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (agentKind === "t3code") {
+      if (!proj) {
+        this.syncT3CodePeers();
+        proj =
+          (input.workspace_path
+            ? this.store.resolveProject(input.workspace_path, "t3code")
+            : null) ?? this.store.resolveProject(requestedProject, "t3code");
+      }
+      // Also allow passing an explicit workspace path matching a known T3 project
+      if (!proj && input.workspace_path && fs.existsSync(input.workspace_path.trim())) {
+        const resolvedWs = path.resolve(input.workspace_path.trim());
+        proj = this.store.resolveProject(resolvedWs, "t3code");
+      }
+    }
+
+    // Antigravity fallback: try peer metadata or current env if spawning into own project
+    if (
+      agentKind === "antigravity" &&
+      !proj &&
+      requestedProject.toLowerCase() === fromPeer.project_name.toLowerCase()
+    ) {
+      const metaPid =
+        typeof fromPeer.metadata.projectId === "string"
+          ? fromPeer.metadata.projectId.trim()
+          : "";
+      const envPid = process.env.ANTIGRAVITY_PROJECT_ID?.trim() || "";
+      const fallbackPid = metaPid || envPid;
+      if (fallbackPid) {
+        proj = this.store.upsertProject({
+          project_name: fromPeer.project_name,
+          agent_kind: agentKind,
+          native_project_id: fallbackPid,
+          workspace_path: fromPeer.workspace_path ?? fromPeer.cwd,
+        });
+      }
+    }
+
+    // Antigravity fallback: sync projects live if we have agentapi access in this process
+    if (!proj && agentKind === "antigravity") {
+      await this.syncAntigravityProjects();
+      proj = this.store.resolveProject(requestedProject, agentKind);
+    }
+
+    if (!proj) {
+      const known = this.store
+        .listProjects(agentKind)
+        .map((p) => `${p.project_name} (${p.workspace_path ?? p.native_project_id})`)
+        .join(", ");
+      const hint =
+        agentKind === "codex"
+          ? `Pass workspace_path="d:/YourProject" to spawn Codex in any local directory. Known projects: ${known || "(none)"}.`
+          : agentKind === "claude"
+            ? `Pass workspace_path="d:/YourProject" to spawn Claude Code in any local directory. Known projects: ${known || "(none)"}.`
+            : agentKind === "t3code"
+              ? `Add the project in T3 Code (or run \`t3 project add <dir>\`) first. Known T3 Code projects: ${known || "(none yet)"}.`
+              : `Open at least one conversation in that project in Antigravity first so Nuntia records its projectId. Known spawnable projects: ${known || "(none yet)"}.`;
+      throw new Error(`Project "${requestedProject}" could not be resolved for ${agentKind}. ${hint}`);
+    }
+
+    // 2. Fail-fast alias check in target project BEFORE spawning!
+    const cleanAlias = input.alias?.trim().replace(/^@+/, "");
+    const strippedAlias =
+      cleanAlias && cleanAlias.includes("/")
+        ? cleanAlias.slice(cleanAlias.indexOf("/") + 1).trim()
+        : cleanAlias || null;
+
+    if (strippedAlias) {
+      const conflict = this.store.isAliasTakenInProject(
+        proj.project_name,
+        strippedAlias,
+      );
+      if (conflict) {
+        throw new Error(
+          `Alias "@${proj.project_name}/${strippedAlias}" is already taken by peer "${conflict.peer_id}". Choose another alias before spawning.`,
+        );
+      }
+    }
+
+    const subject =
+      input.subject?.trim() ||
+      input.title?.trim() ||
+      input.prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 80) ||
+      "Spawned Task";
+
+    // 3. Pre-create lossless initial message BEFORE calling new-conversation so the
+    // spawned session can immediately call nuntia_get_message(msg_id) with zero race.
+    const msg = this.store.createMessage({
+      thread_id: input.thread_id,
+      reply_to_msg_id: null,
+      from_peer_id: fromPeer.peer_id,
+      to_peer_id: `${agentKind}:spawning`,
+      delivery_mode: "wake",
+      subject,
+      body_verbatim: input.prompt,
+      attachments: input.attachments ?? [],
+      requires_reply: input.requires_reply ?? false,
+      expects_ack: input.expects_ack ?? true,
+      hop_count: 0,
+      loop_guard_triggered: false,
+    });
+
+    const rawEffort = input.effort?.trim().toLowerCase();
+    let normalizedEffort: ReasoningEffort | null = null;
+    if (rawEffort) {
+      if (!isReasoningEffort(rawEffort)) {
+        throw new Error(
+          `Invalid reasoning effort "${input.effort}". Supported values: ${REASONING_EFFORTS.join(", ")}.`,
+        );
+      }
+      normalizedEffort = rawEffort;
+    }
+
+    const normalizedPermissionMode: ClaudePermissionMode | null =
+      input.permission_mode?.trim()
+        ? resolveClaudePermissionMode(input.permission_mode)
+        : null;
+
+    const spawnReq = this.store.createSpawnRequest({
+      from_peer_id: fromPeer.peer_id,
+      agent_kind: agentKind,
+      project_name: proj.project_name,
+      native_project_id: proj.native_project_id,
+      workspace_path: proj.workspace_path,
+      alias: strippedAlias,
+      role: input.role?.trim() || null,
+      tags: input.tags ?? [],
+      title: input.title?.trim() || subject,
+      provider: input.provider?.trim() || null,
+      model: input.model?.trim() || null,
+      effort: normalizedEffort,
+      permission_mode: normalizedPermissionMode,
+      msg_id: msg.msg_id,
+      thread_id: msg.thread_id,
+    });
+
+    // 4. Execute immediately if adapter can spawn in-process
+    const adapter = this.adapters.get(agentKind);
+    if (adapter?.spawn && adapter.canSpawn && (await adapter.canSpawn())) {
+      return this.executeSpawnRequest(spawnReq);
+    }
+
+    // 5. Otherwise, if Sidecar dispatcher is alive, wait briefly for it to spawn & return the new peer!
+    const waitMs = options?.waitForSidecarMs ?? 10_000;
+    if (agentKind === "antigravity" && isDispatcherAlive("antigravity") && waitMs > 0) {
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        const latest = this.store.getSpawnRequest(spawnReq.spawn_id);
+        if (latest && (latest.status === "completed" || latest.status === "failed")) {
+          const newPeer = latest.result_peer_id
+            ? this.store.getPeerById(latest.result_peer_id)
+            : null;
+          return {
+            spawn: latest,
+            message: this.store.getMessageById(msg.msg_id) ?? msg,
+            from_peer: fromPeer,
+            new_peer: newPeer,
+            executed: true,
+            succeeded: latest.status === "completed",
+            channel: "antigravity:sidecar-spawn",
+            warning: latest.error ?? undefined,
+          };
+        }
+      }
+    }
+
+    return {
+      spawn: this.store.getSpawnRequest(spawnReq.spawn_id) ?? spawnReq,
+      message: msg,
+      from_peer: fromPeer,
+      new_peer: null,
+      executed: false,
+      succeeded: false,
+      channel: "spawn_queue",
+      warning:
+        "Spawn request persisted in queue; waiting for Nuntia Dispatcher sidecar or CLI flush.",
+    };
+  }
+
+  static canonicalPeerId = canonicalPeerId;
+}
