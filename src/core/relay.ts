@@ -20,6 +20,35 @@ import {
   parseCanonicalPeerId,
 } from "./db.js";
 import { isDispatcherAlive } from "./dispatcher.js";
+import { assertSpawnWorkspaceAllowed, getNuntiaConfigPath, loadNuntiaConfig } from "./config.js";
+import { getNuntiaHome } from "./paths.js";
+
+/** 会放宽 Claude 会话权限的模式，spawn 时要记审计日志。 */
+const ELEVATED_PERMISSION_MODES = new Set<string>(["bypassPermissions", "auto"]);
+
+/**
+ * 审计日志：<NUNTIA_HOME>/logs/spawn-audit.log，只追加，每行一个 JSON 对象。
+ * 用 JSON 是为了让字段里的换行、分隔符都被转义，没法伪造出额外的日志行。
+ * 返回是否写成功：提权模式下写不进日志就不放行。
+ */
+function appendSpawnAudit(entry: {
+  from: string;
+  from_peer_id: string;
+  agent_kind: string;
+  workspace: string | null;
+  permission_mode: string;
+  spawn_id: string;
+}): boolean {
+  try {
+    const dir = path.join(getNuntiaHome(), "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
+    fs.appendFileSync(path.join(dir, "spawn-audit.log"), line, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
 import {
   isReasoningEffort,
   REASONING_EFFORTS,
@@ -922,6 +951,39 @@ export class NuntiaRelay {
       };
     }
 
+    const policyError = this.spawnPolicyError(req);
+    const elevated =
+      req.agent_kind === "claude" &&
+      !!req.permission_mode &&
+      ELEVATED_PERMISSION_MODES.has(req.permission_mode);
+    const auditError =
+      !policyError &&
+      elevated &&
+      !appendSpawnAudit({
+        from: fromPeer.qualified_alias,
+        from_peer_id: fromPeer.peer_id,
+        agent_kind: req.agent_kind,
+        workspace: req.workspace_path ?? req.native_project_id,
+        permission_mode: req.permission_mode as string,
+        spawn_id: req.spawn_id,
+      })
+        ? `Could not write the spawn audit log under ${path.join(getNuntiaHome(), "logs")}; refusing to spawn with permission_mode "${req.permission_mode}".`
+        : null;
+    const refusal = policyError ?? auditError;
+    if (refusal) {
+      const failedSpawn = this.store.markSpawnFailed(req.spawn_id, refusal);
+      return {
+        spawn: failedSpawn,
+        message,
+        from_peer: fromPeer,
+        new_peer: null,
+        executed: true,
+        succeeded: false,
+        channel: `${req.agent_kind}:spawn`,
+        warning: refusal,
+      };
+    }
+
     const res = await adapter.spawn({
       native_project_id: req.native_project_id,
       workspace_path: req.workspace_path,
@@ -1008,19 +1070,80 @@ export class NuntiaRelay {
     return results;
   }
 
+  /**
+   * 可以当作“已知项目”放行的目录。不含 antigravity 项目：它们的目录在 agentapi 没给路径时
+   * 会退回用 peer 自报的 workspace_path，不可信。claude / codex 项目只由宿主自己的会话记录同步、
+   * 或由已经通过检查的 spawn 写入；t3code 项目来自 T3 自己的状态库。
+   */
+  private knownSpawnProjectDirs(): Array<string | null> {
+    return this.store
+      .listProjects()
+      .filter((p) => p.agent_kind !== "antigravity")
+      .map((p) => p.workspace_path);
+  }
+
+  /** spawn 工作目录检查：要在把目录登记成项目之前调用。 */
+  private assertSpawnWorkspace(resolvedWs: string): void {
+    assertSpawnWorkspaceAllowed(resolvedWs, this.knownSpawnProjectDirs());
+  }
+
+  /**
+   * 执行 spawn 请求前的策略复查（库是多进程共用的，排队的请求可能是旧版本写进去的，
+   * 也可能入队后开关才关掉）。返回拒绝原因，通过时返回 null。
+   */
+  private spawnPolicyError(req: SpawnRequest): string | null {
+    const config = loadNuntiaConfig();
+    if (
+      req.agent_kind === "claude" &&
+      req.permission_mode &&
+      ELEVATED_PERMISSION_MODES.has(req.permission_mode) &&
+      !config.spawn.allow_elevated_permission_modes
+    ) {
+      return `Spawning with permission_mode "${req.permission_mode}" is disabled by spawn.allow_elevated_permission_modes in ${getNuntiaConfigPath()}.`;
+    }
+    if (req.agent_kind === "claude" || req.agent_kind === "codex") {
+      const ws = req.workspace_path ?? req.native_project_id;
+      try {
+        assertSpawnWorkspaceAllowed(ws, this.knownSpawnProjectDirs(), config);
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
+    return null;
+  }
+
   async spawn(
     input: SpawnConversationInput,
     options?: { waitForSidecarMs?: number },
   ): Promise<SpawnResult> {
     const agentKind: AgentKind = input.agent_kind ?? "antigravity";
     const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
+    // 权限模式：最先检查，被拒时既不留下消息，也不会把目录登记成项目。
+    // bypassPermissions / auto 默认允许（用户 2026-11-25 定），每次使用都记一行审计日志。
+    const normalizedPermissionMode: ClaudePermissionMode | null =
+      input.permission_mode?.trim()
+        ? resolveClaudePermissionMode(input.permission_mode)
+        : null;
+    // 权限模式只对 Claude 生效，开关也只管 Claude。审计日志在真正执行时写（executeSpawnRequest）。
+    if (
+      agentKind === "claude" &&
+      normalizedPermissionMode &&
+      ELEVATED_PERMISSION_MODES.has(normalizedPermissionMode) &&
+      !loadNuntiaConfig().spawn.allow_elevated_permission_modes
+    ) {
+      throw new Error(
+        `Spawning with permission_mode "${normalizedPermissionMode}" is disabled by spawn.allow_elevated_permission_modes in ${getNuntiaConfigPath()}.`,
+      );
+    }
+    // 本次调用开始前就已登记的项目目录：后面登记的新项目不能给自己放行
+    const knownDirsAtStart = this.knownSpawnProjectDirs();
     const requestedProject = input.project?.trim() || fromPeer.project_name;
 
     // 1. Resolve target project -> native_project_id + workspace_path
     let proj = this.store.resolveProject(requestedProject, agentKind);
 
     if (agentKind === "codex") {
-      // Codex can spawn directly into any local directory (`-C <dir>`):
+      // Codex can spawn into an allowed directory (`-C <dir>`; see assertSpawnWorkspace):
       // priority: explicit workspace_path > cached codex project > cached project from any agent > caller workspace
       const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
       if (explicitWs) {
@@ -1028,6 +1151,7 @@ export class NuntiaRelay {
         if (!fs.existsSync(resolvedWs)) {
           throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
         }
+        this.assertSpawnWorkspace(resolvedWs);
         const pName = deriveProjectName(resolvedWs, resolvedWs, input.project);
         proj = this.store.upsertProject({
           project_name: pName,
@@ -1039,6 +1163,7 @@ export class NuntiaRelay {
         // Also check if `requestedProject` is itself an existing local path
         if (input.project && fs.existsSync(input.project.trim())) {
           const resolvedWs = path.resolve(input.project.trim());
+          this.assertSpawnWorkspace(resolvedWs);
           proj = this.store.upsertProject({
             project_name: deriveProjectName(resolvedWs, resolvedWs, null),
             agent_kind: "codex",
@@ -1057,6 +1182,8 @@ export class NuntiaRelay {
                 ? fromPeer.workspace_path || fromPeer.cwd
                 : null);
             if (fallbackWs && fs.existsSync(fallbackWs)) {
+              // 回退目录可能来自 peer 自报的 workspace_path，同样要检查
+              this.assertSpawnWorkspace(path.resolve(fallbackWs));
               proj = this.store.upsertProject({
                 project_name: agyProj?.project_name ?? fromPeer.project_name,
                 agent_kind: "codex",
@@ -1076,6 +1203,7 @@ export class NuntiaRelay {
         if (!fs.existsSync(resolvedWs)) {
           throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
         }
+        this.assertSpawnWorkspace(resolvedWs);
         const pName = deriveProjectName(resolvedWs, resolvedWs, input.project);
         proj = this.store.upsertProject({
           project_name: pName,
@@ -1086,6 +1214,7 @@ export class NuntiaRelay {
       } else if (!proj) {
         if (input.project && fs.existsSync(input.project.trim())) {
           const resolvedWs = path.resolve(input.project.trim());
+          this.assertSpawnWorkspace(resolvedWs);
           proj = this.store.upsertProject({
             project_name: deriveProjectName(resolvedWs, resolvedWs, null),
             agent_kind: "claude",
@@ -1105,6 +1234,8 @@ export class NuntiaRelay {
                 ? fromPeer.workspace_path || fromPeer.cwd
                 : null);
             if (fallbackWs && fs.existsSync(fallbackWs)) {
+              // 回退目录可能来自 peer 自报的 workspace_path，同样要检查
+              this.assertSpawnWorkspace(path.resolve(fallbackWs));
               proj = this.store.upsertProject({
                 project_name: fallbackProj?.project_name ?? fromPeer.project_name,
                 agent_kind: "claude",
@@ -1167,9 +1298,9 @@ export class NuntiaRelay {
         .join(", ");
       const hint =
         agentKind === "codex"
-          ? `Pass workspace_path="d:/YourProject" to spawn Codex in any local directory. Known projects: ${known || "(none)"}.`
+          ? `Pass workspace_path="d:/YourProject" to spawn Codex in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
           : agentKind === "claude"
-            ? `Pass workspace_path="d:/YourProject" to spawn Claude Code in any local directory. Known projects: ${known || "(none)"}.`
+            ? `Pass workspace_path="d:/YourProject" to spawn Claude Code in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
             : agentKind === "t3code"
               ? `Add the project in T3 Code (or run \`t3 project add <dir>\`) first. Known T3 Code projects: ${known || "(none yet)"}.`
               : `Open at least one conversation in that project in Antigravity first so Nuntia records its projectId. Known spawnable projects: ${known || "(none yet)"}.`;
@@ -1201,6 +1332,11 @@ export class NuntiaRelay {
           `Alias "@${conflict.qualified_alias}" is already taken by peer "${conflict.peer_id}". Choose another alias before spawning.`,
         );
       }
+    }
+
+    // Claude / Codex 最终用的目录不管从哪个分支来，都要在允许范围内（已知项目取本次调用开始时的快照）
+    if (agentKind === "claude" || agentKind === "codex") {
+      assertSpawnWorkspaceAllowed(proj.workspace_path ?? proj.native_project_id, knownDirsAtStart);
     }
 
     const subject =
@@ -1236,11 +1372,6 @@ export class NuntiaRelay {
       }
       normalizedEffort = rawEffort;
     }
-
-    const normalizedPermissionMode: ClaudePermissionMode | null =
-      input.permission_mode?.trim()
-        ? resolveClaudePermissionMode(input.permission_mode)
-        : null;
 
     const spawnReq = this.store.createSpawnRequest({
       from_peer_id: fromPeer.peer_id,

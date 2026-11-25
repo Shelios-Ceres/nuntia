@@ -21,6 +21,14 @@ import {
   type ReasoningEffort,
   type SpawnAdapterResult,
 } from "../core/types.js";
+import {
+  assertSafeId,
+  assertSafeModel,
+  parseWindowsShim,
+  sanitizeForCmdArg,
+  sanitizeLogSegment,
+  type WindowsShim,
+} from "../core/validate.js";
 import { cleanWindowsExtendedPath } from "./codex.js";
 
 const UUID_JSONL_RE =
@@ -539,6 +547,8 @@ export function buildClaudeSpawnArgs(params: {
     ?.replace(/[\r\n\t]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
+    .replace(/^-+/, "") // 开头的 - 去掉，免得被当成命令行选项
+    .trim()
     .slice(0, 80);
   if (cleanName) {
     args.push("-n", cleanName);
@@ -609,6 +619,21 @@ function parseJsonlEvents(raw: string): Array<Record<string, unknown>> {
   return events;
 }
 
+/**
+ * claude 是 .cmd/.bat 时先尝试解析外壳直调 exe；解析不了才经 cmd.exe，
+ * 此时（forCmd=true）所有拼进命令行的值都要按严格规则校验或清洗。
+ */
+function planClaudeLaunch(claudeBin: string): {
+  isBatch: boolean;
+  shim: WindowsShim | null;
+  forCmd: boolean;
+} {
+  const isBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(claudeBin);
+  if (!isBatch) return { isBatch: false, shim: null, forCmd: false };
+  const shim = parseWindowsShim(claudeBin);
+  return { isBatch: true, shim, forCmd: shim === null };
+}
+
 async function launchDetachedClaudePrint(params: {
   claudeBin: string;
   args: string[];
@@ -641,18 +666,39 @@ async function launchDetachedClaudePrint(params: {
     ...(params.configDir ? { CLAUDE_CONFIG_DIR: params.configDir } : {}),
   });
 
-  const isBatch =
-    process.platform === "win32" && /\.(cmd|bat)$/i.test(params.claudeBin);
-  const spawnCmd = isBatch ? "cmd.exe" : params.claudeBin;
-  const spawnArgs = isBatch
-    ? ["/d", "/c", params.claudeBin, ...params.args]
-    : params.args;
+  const launch = planClaudeLaunch(params.claudeBin);
+  const viaCmd = launch.forCmd;
+  if (viaCmd && params.args.some((a) => /[\r\n%^&|<>!"`]/.test(a))) {
+    // 兜底：经 cmd.exe 时任何带元字符的参数都不执行（调用方本应已校验/清洗）
+    try {
+      fs.closeSync(logFd);
+    } catch {
+      // ignore
+    }
+    return {
+      ok: false,
+      logPath,
+      error: "Refusing to run claude via cmd.exe: argument contains shell metacharacters.",
+    };
+  }
+  const spawnCmd = launch.shim
+    ? launch.shim.command
+    : viaCmd
+      ? "cmd.exe"
+      : params.claudeBin;
+  const spawnArgs = launch.shim
+    ? [...launch.shim.prefixArgs, ...params.args]
+    : viaCmd
+      ? ["/d", "/c", params.claudeBin, ...params.args]
+      : params.args;
+  // 外壳里 set 的环境变量在清理之后叠加
+  const finalEnv = launch.shim ? { ...childEnv, ...launch.shim.env } : childEnv;
 
   const child = spawn(spawnCmd, spawnArgs, {
     cwd: params.workDir,
-    env: childEnv,
+    env: finalEnv,
     stdio: ["pipe", logFd, logFd],
-    detached: !isBatch,
+    detached: !launch.isBatch,
     windowsHide: true,
   });
 
@@ -859,6 +905,17 @@ export class ClaudeAdapter implements AgentAdapter {
     const workDir =
       rawWorkDir && fs.existsSync(rawWorkDir) ? rawWorkDir : process.cwd();
 
+    const forCmd = planClaudeLaunch(bin.command).forCmd;
+    try {
+      assertSafeId(peer.native_id, { forCmd, label: "native_id" });
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "claude:print-resume",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const envelope = formatFullEnvelope(message, fromPeer, peer);
     const args = buildClaudeResumeArgs({
       sessionId: peer.native_id,
@@ -871,7 +928,7 @@ export class ClaudeAdapter implements AgentAdapter {
       workDir,
       sessionId: peer.native_id,
       stdinPayload: envelope,
-      logPrefix: `claude-resume-${peer.native_id.slice(0, 8)}`,
+      logPrefix: `claude-resume-${sanitizeLogSegment(peer.native_id.slice(0, 8), 8)}`,
       waitTimeoutMs: Math.min(this.spawnStartTimeoutMs, 10_000),
       configDir: this.overrideConfigDir,
     });
@@ -926,6 +983,18 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
 
+    const forCmd = planClaudeLaunch(bin.command).forCmd;
+    try {
+      // Claude 的项目 id 是路径，不经命令行，不按 id 规则校验；只校验 model
+      if (params.model?.trim()) assertSafeModel(params.model.trim());
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "claude:print-spawn",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const sessionId = crypto.randomUUID();
     const promptText = formatSpawnPromptFull({
       agentKind: "claude",
@@ -937,7 +1006,10 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const args = buildClaudeSpawnArgs({
       sessionId,
-      title: params.alias || params.title || params.message.subject,
+      // 经 cmd.exe 兜底时，title/alias 要先去掉 cmd 元字符
+      title: forCmd
+        ? sanitizeForCmdArg(params.alias || params.title || params.message.subject || "")
+        : params.alias || params.title || params.message.subject,
       model: params.model,
       effort: params.effort,
       permissionMode: params.permission_mode ?? this.defaultPermissionMode,
@@ -949,7 +1021,7 @@ export class ClaudeAdapter implements AgentAdapter {
       workDir,
       sessionId,
       stdinPayload: promptText,
-      logPrefix: `claude-spawn-${params.project_name.slice(0, 12)}`,
+      logPrefix: `claude-spawn-${sanitizeLogSegment(params.project_name.slice(0, 12), 12)}`,
       waitTimeoutMs: this.spawnStartTimeoutMs,
       configDir: this.overrideConfigDir,
     });

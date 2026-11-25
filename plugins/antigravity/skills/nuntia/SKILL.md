@@ -28,7 +28,7 @@ Nuntia delivers lossless, attributed messages across conversations and wakes up 
 
 3. **Start a new conversation in your own or another project (`nuntia_spawn`)**:
    - Call `nuntia_list_peers` first to see `spawnable_projects` across Antigravity, Codex, and T3 Code.
-   - Call `nuntia_spawn(session_id="<your Conversation ID>", agent_kind="antigravity" | "codex" | "t3code", project="<optional project_name; omit for current project>", workspace_path="<optional dir for codex>", provider="<optional underlying provider for t3code, e.g. antigravity|codex>", alias="<optional alias>", title="<optional UI title>", model="<optional model>", effort="<optional Codex reasoning effort: none|minimal|low|medium|high|xhigh|ultra|max>", prompt="<exact verbatim task>", attachments=[...], requires_reply=false)`.
+   - Call `nuntia_spawn(session_id="<your Conversation ID>", agent_kind="antigravity" | "codex" | "t3code", project="<optional project_name; omit for current project>", workspace_path="<optional dir for codex; must be a known project or under spawn.workspace_roots in ~/.nuntia/config.json>", provider="<optional underlying provider for t3code, e.g. antigravity|codex>", alias="<optional alias>", title="<optional UI title>", model="<optional model>", effort="<optional Codex reasoning effort: none|minimal|low|medium|high|xhigh|ultra|max>", prompt="<exact verbatim task>", attachments=[...], requires_reply=false)`.
    - Nuntia starts the new conversation in the target host/project, pre-registers its alias/role/tags, delivers the lossless task message (`msg_id`), and returns the new `peer_id` & `qualified_alias`.
 
 4. **Receive & process a `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` message**:

@@ -11,6 +11,7 @@ import {
   isDispatcherAlive,
   NuntiaRelay,
   REASONING_EFFORTS,
+  SAFE_THREAD_ID_RE,
   verifyMessageIntegrity,
   type AgentKind,
   type Attachment,
@@ -19,6 +20,14 @@ import {
   type DispatchResult,
   type ReasoningEffort,
 } from "../core/index.js";
+
+// thread_id 会进入 cmd.exe 通知和日志，入口统一按 id 规则校验
+const threadIdSchema = z
+  .string()
+  .regex(
+    SAFE_THREAD_ID_RE,
+    "thread_id must start with a letter or digit and contain only letters, digits and '._:-' (max 255 chars).",
+  );
 
 const AgentKindSchema = z.enum(AGENT_KINDS);
 const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
@@ -379,8 +388,7 @@ async function main() {
         .optional()
         .default(true)
         .describe("Whether receiver should silently record nuntia_ack (does not wake sender)."),
-      thread_id: z
-        .string()
+      thread_id: threadIdSchema
         .optional()
         .describe("Optional existing thread_id to group related dispatches."),
     },
@@ -503,8 +511,7 @@ async function main() {
         .optional()
         .default(true)
         .describe("Whether each recipient should silently record nuntia_ack."),
-      thread_id: z
-        .string()
+      thread_id: threadIdSchema
         .optional()
         .describe("Optional existing thread_id to group this broadcast into."),
     },
@@ -593,7 +600,7 @@ async function main() {
 
   server.tool(
     "nuntia_spawn",
-    "Start a brand-new conversation in Antigravity (own or any known project), Codex (any local directory or known project), Claude Code (any local directory or known project), or T3 Code (any T3 Code project, optionally specifying underlying provider & model), and hand it a lossless initial task via Nuntia.",
+    "Start a brand-new conversation in Antigravity (own or any known project), Codex (a known project or a directory under the configured spawn.workspace_roots), Claude Code (same rule), or T3 Code (any T3 Code project, optionally specifying underlying provider & model), and hand it a lossless initial task via Nuntia.",
     {
       session_id: z
         .string()
@@ -609,7 +616,7 @@ async function main() {
         .string()
         .optional()
         .describe(
-          "Explicit local workspace directory (especially useful when spawning agent_kind='codex' or 'claude' into any local folder, e.g. '/path/to/project').",
+          "Explicit local workspace directory for agent_kind='codex' or 'claude'. Must be inside a known project directory or under spawn.workspace_roots in ~/.nuntia/config.json; other directories are rejected.",
         ),
       agent_kind: AgentKindSchema.optional().default(defaultAgent),
       alias: z
@@ -636,7 +643,7 @@ async function main() {
         "Optional reasoning effort override: Codex supports none|minimal|low|medium|high|xhigh|ultra|max; Claude Code supports low|medium|high|xhigh|max. Safely ignored for Antigravity.",
       ),
       permission_mode: ClaudePermissionModeSchema.optional().describe(
-        "For agent_kind='claude': optional --permission-mode override (acceptEdits [default], auto, bypassPermissions, manual, dontAsk, plan). Safely ignored for non-Claude hosts.",
+        "For agent_kind='claude': optional --permission-mode override (acceptEdits [default], auto, bypassPermissions, manual, dontAsk, plan). bypassPermissions/auto can be disabled via spawn.allow_elevated_permission_modes in ~/.nuntia/config.json, and every such spawn is recorded in ~/.nuntia/logs/spawn-audit.log. Safely ignored for non-Claude hosts.",
       ),
       subject: z.string().optional().describe("Optional subject line for the initial task message."),
       prompt: z
@@ -653,7 +660,7 @@ async function main() {
         .default(false)
         .describe("Set true if the spawned conversation should call nuntia_reply back to you when done."),
       expects_ack: z.boolean().optional().default(true),
-      thread_id: z.string().optional(),
+      thread_id: threadIdSchema.optional(),
     },
     async ({
       session_id,
@@ -888,7 +895,7 @@ async function main() {
     "nuntia_get_thread",
     "Inspect an entire message thread (all messages in chronological order with verbatim bodies and delivery/ACK states).",
     {
-      thread_id: z.string().describe("Thread ID (thr_...)."),
+      thread_id: threadIdSchema.describe("Thread ID (thr_...)."),
     },
     async ({ thread_id }) => {
       try {

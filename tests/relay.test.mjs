@@ -1637,6 +1637,10 @@ process.exit(1);
 
   it("supports Codex reasoning effort in nuntia_spawn: schema, idempotent DB migration, argv builder, injection guard, and adapter forwarding", async () => {
     const env = createTempEnv();
+    // spawn 的工作目录要在允许的根目录下：用临时目录里的配置，不读用户本机的 ~/.nuntia/config.json
+    const prevNuntiaHomeForSpawn = process.env.NUNTIA_HOME;
+    process.env.NUNTIA_HOME = env.dir;
+    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { workspace_roots: [env.dir] } }));
 
     // 1. Validate allowlist & Codex argv builder
     assert.deepEqual(
@@ -1855,6 +1859,8 @@ process.exit(1);
       }
     } finally {
       relay.close();
+      if (prevNuntiaHomeForSpawn === undefined) delete process.env.NUNTIA_HOME;
+      else process.env.NUNTIA_HOME = prevNuntiaHomeForSpawn;
       env.cleanup();
     }
   });
@@ -2597,6 +2603,8 @@ process.exit(0);
     process.env.NUNTIA_HOME = env.dir;
     process.env.ELECTRON_RUN_AS_NODE = "1";
     process.env.CLAUDECODE = "1";
+    // spawn 的工作目录要在允许的根目录下
+    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { workspace_roots: [workDir] } }));
 
     const liveSid = "66666666-6666-4666-8666-666666666666";
     const exitedSid = "77777777-7777-4777-8777-777777777777";

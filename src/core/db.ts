@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ensureNuntiaDirs } from "./paths.js";
+import { assertSafeId } from "./validate.js";
 import { sha256Text } from "./envelope.js";
 import { formatQualifiedAlias, parseAgentAddress } from "./address.js";
 import {
@@ -56,6 +57,11 @@ function generateId(prefix: string): string {
   const ts = Date.now().toString(36).padStart(9, "0");
   const rand = crypto.randomBytes(6).toString("hex");
   return `${prefix}_${ts}_${rand}`;
+}
+
+/** 转义 LIKE 里的 %、_ 和转义符本身，配合 ESCAPE '\\' 使用，让前缀匹配只做字面匹配。 */
+function escapeLike(raw: string): string {
+  return raw.replace(/[\\%_]/g, "\\$&");
 }
 
 function sanitizeSegment(raw: string, fallback = "session"): string {
@@ -691,6 +697,10 @@ export class NuntiaStore {
         `Invalid agent_kind "${String(input.agent_kind)}". Must be one of: ${AGENT_KINDS.join(", ")}.`,
       );
     }
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(input.native_id)) {
+      throw new Error("Conversation/session IDs must not contain control characters (newlines, tabs, ...).");
+    }
     if (input.native_id.includes("/")) {
       throw new Error(
         `"${input.native_id}" is not a conversation/session ID (IDs never contain "/"). If this is an address like "@<agent>:<project>/<alias>", pass your own session_id / peer_id instead.`,
@@ -978,9 +988,9 @@ export class NuntiaStore {
       if (alias.length >= 2) {
         const prefixRows = this.db
           .prepare(
-            `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower LIKE ? ORDER BY last_seen_at DESC`,
+            `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
           )
-          .all(proj, addressed.agent_kind, `${alias}%`) as Record<string, unknown>[];
+          .all(proj, addressed.agent_kind, `${escapeLike(alias)}%`) as Record<string, unknown>[];
         const prefixPeer = pickUnique(
           prefixRows,
           (c) =>
@@ -1022,9 +1032,9 @@ export class NuntiaStore {
         if (alias.length >= 2) {
           const scopedPrefix = this.db
             .prepare(
-              `SELECT * FROM peers WHERE project_lower = ? AND alias_lower LIKE ? ORDER BY last_seen_at DESC`,
+              `SELECT * FROM peers WHERE project_lower = ? AND alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
             )
-            .all(proj, `${alias}%`) as Record<string, unknown>[];
+            .all(proj, `${escapeLike(alias)}%`) as Record<string, unknown>[];
           const prefixPeer = pickUnique(
             scopedPrefix,
             (c) => `Ambiguous target "${query}" in project "${proj}": ${c}.`,
@@ -1069,9 +1079,9 @@ export class NuntiaStore {
     if (stripped.length >= 4) {
       const prefixAll = this.db
         .prepare(
-          `SELECT * FROM peers WHERE native_id LIKE ? OR alias_lower LIKE ? ORDER BY last_seen_at DESC`,
+          `SELECT * FROM peers WHERE native_id LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
         )
-        .all(`${stripped}%`, `${stripped.toLowerCase()}%`) as Record<string, unknown>[];
+        .all(`${escapeLike(stripped)}%`, `${escapeLike(stripped.toLowerCase())}%`) as Record<string, unknown>[];
       const prefixRows = prefixAll.filter((r) => !hostedIds.has(String(r.peer_id)));
       if (prefixRows.length === 1) return this.rowToPeer(prefixRows[0]);
       if (prefixRows.length > 1) {
@@ -1142,7 +1152,10 @@ export class NuntiaStore {
     created_by: string;
   }): Thread {
     const now = nowIso();
-    const threadId = params.thread_id?.trim() || generateId("thr");
+    const callerThreadId = params.thread_id?.trim();
+    // 调用方传入的 thread_id 要按 id 规则校验；系统生成的 thr_... 本来就合法
+    if (callerThreadId) assertSafeId(callerThreadId, { forCmd: true, label: "thread_id" });
+    const threadId = callerThreadId || generateId("thr");
     const existing = this.db
       .prepare(`SELECT * FROM threads WHERE thread_id = ?`)
       .get(threadId) as Record<string, unknown> | undefined;

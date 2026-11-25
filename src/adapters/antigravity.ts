@@ -11,6 +11,7 @@ import {
   formatWindowsBatchSafeNotice,
 } from "../core/envelope.js";
 import { buildCleanChildEnv } from "../core/paths.js";
+import { assertSafeId, assertSafeModel, parseWindowsShim } from "../core/validate.js";
 import type {
   AgentAdapter,
   Message,
@@ -27,10 +28,56 @@ export interface AntigravityAdapterOptions {
 }
 
 export interface AgentApiInvocation {
+  /** 入口是 .bat/.cmd。注意：即使能直调 exe（direct 有值），发出去的内容仍按 .bat 的简短通知。 */
   isWindowsBat: boolean;
   command: string;
   prefixArgs: string[];
   exists: boolean;
+  /** .bat 外壳解析成功时才有：直接调用里面的 exe，不经 cmd.exe。 */
+  direct?: { command: string; prefixArgs: string[]; env: Record<string, string> };
+}
+
+/** .bat 能解析就带上 direct，解析不了保持原样（走 cmd.exe 兜底）。 */
+function withDirect(inv: AgentApiInvocation, env: NodeJS.ProcessEnv): AgentApiInvocation {
+  if (!inv.isWindowsBat || !inv.exists || !path.isAbsolute(inv.command)) return inv;
+  const shim = parseWindowsShim(inv.command, { env, platform: "win32" });
+  if (!shim) return inv;
+  return {
+    ...inv,
+    direct: { command: shim.command, prefixArgs: shim.prefixArgs, env: shim.env },
+  };
+}
+
+/** 一次调用的执行计划：直调 exe，或经 cmd.exe 兜底（此时参数必须过严格校验）。 */
+function planExec(
+  inv: AgentApiInvocation,
+  args: string[],
+  extraEnv?: Record<string, string | undefined>,
+): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  if (inv.isWindowsBat && inv.direct) {
+    return {
+      file: inv.direct.command,
+      args: [...inv.direct.prefixArgs, ...inv.prefixArgs, ...args],
+      env: buildCleanChildEnv({ ...extraEnv, ...inv.direct.env }),
+    };
+  }
+  if (inv.isWindowsBat) {
+    return {
+      file: "cmd.exe",
+      args: ["/d", "/c", inv.command, ...inv.prefixArgs, ...args],
+      env: buildCleanChildEnv(extraEnv),
+    };
+  }
+  return {
+    file: inv.command,
+    args: [...inv.prefixArgs, ...args],
+    env: buildCleanChildEnv(extraEnv),
+  };
+}
+
+/** 只有经 cmd.exe 时才需要按 cmd 的严格规则校验（不允许 %）。 */
+function viaCmd(inv: AgentApiInvocation): boolean {
+  return inv.isWindowsBat && !inv.direct;
 }
 
 export function resolveAgentApiCommand(
@@ -62,18 +109,24 @@ export function resolveAgentApiCommand(
   if (overrideCmd?.trim()) {
     const cmd = overrideCmd.trim();
     const base = path.basename(cmd).toLowerCase();
-    return {
-      isWindowsBat: platform === "win32" && /\.(bat|cmd)$/i.test(cmd),
-      command: cmd,
-      prefixArgs: base.includes("language_server") ? ["agentapi"] : [],
-      exists: existsSync(cmd) || !path.isAbsolute(cmd),
-    };
+    return withDirect(
+      {
+        isWindowsBat: platform === "win32" && /\.(bat|cmd)$/i.test(cmd),
+        command: cmd,
+        prefixArgs: base.includes("language_server") ? ["agentapi"] : [],
+        exists: existsSync(cmd) || !path.isAbsolute(cmd),
+      },
+      env,
+    );
   }
 
   if (platform === "win32") {
     const defaultBat = path.join(homeDir, ".gemini", "antigravity", "bin", "agentapi.bat");
     if (existsSync(defaultBat)) {
-      return { isWindowsBat: true, command: defaultBat, prefixArgs: [], exists: true };
+      return withDirect(
+        { isWindowsBat: true, command: defaultBat, prefixArgs: [], exists: true },
+        env,
+      );
     }
     const exeFallback = inspectExeEnv();
     if (exeFallback) return exeFallback;
@@ -155,19 +208,34 @@ export class AntigravityAdapter implements AgentAdapter {
     const inv = resolveAgentApiCommand(this.overrideCmd);
     const title = formatPushTitle(message, fromPeer);
 
+    // 执行前校验 native_id（数据库是多进程共用的，不能只靠注册时校验）
+    try {
+      assertSafeId(peer.native_id, { forCmd: viaCmd(inv), label: "native_id" });
+    } catch (err) {
+      return {
+        ok: false,
+        channel: inv.isWindowsBat
+          ? "antigravity:agentapi(win-bat)"
+          : "antigravity:agentapi",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     try {
       if (!inv.isWindowsBat) {
         const content = formatFullEnvelope(message, fromPeer, peer);
-        const { stdout, stderr } = await execFileAsync(
-          inv.command,
-          [...inv.prefixArgs, "send-message", `--title=${title}`, peer.native_id, content],
-          {
-            env: buildCleanChildEnv(),
-            timeout: this.timeoutMs,
-            windowsHide: true,
-            maxBuffer: 4 * 1024 * 1024,
-          },
-        );
+        const plan = planExec(inv, [
+          "send-message",
+          `--title=${title}`,
+          peer.native_id,
+          content,
+        ]);
+        const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+          env: plan.env,
+          timeout: this.timeoutMs,
+          windowsHide: true,
+          maxBuffer: 4 * 1024 * 1024,
+        });
         return {
           ok: true,
           channel: "antigravity:agentapi",
@@ -175,29 +243,21 @@ export class AntigravityAdapter implements AgentAdapter {
         };
       }
 
-      // Windows .bat invocation via cmd.exe: use cmd-safe single-line dispatch notice
-      // so cmd.exe never mangles newlines or metacharacters; receiver fetches 100%
-      // lossless verbatim payload via nuntia_get_message(msg_id).
+      // Windows .bat 入口：无论直调 exe 还是退回 cmd.exe，都保持发单行简短通知，
+      // 接收端行为不变；接收方再用 nuntia_get_message(msg_id) 取完整原文。
       const safeContent = formatWindowsBatchSafeNotice(message, fromPeer);
-      const { stdout, stderr } = await execFileAsync(
-        "cmd.exe",
-        [
-          "/d",
-          "/c",
-          inv.command,
-          ...inv.prefixArgs,
-          "send-message",
-          `--title=${title}`,
-          peer.native_id,
-          safeContent,
-        ],
-        {
-          env: buildCleanChildEnv(),
-          timeout: this.timeoutMs,
-          windowsHide: true,
-          maxBuffer: 4 * 1024 * 1024,
-        },
-      );
+      const plan = planExec(inv, [
+        "send-message",
+        `--title=${title}`,
+        peer.native_id,
+        safeContent,
+      ]);
+      const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+        env: plan.env,
+        timeout: this.timeoutMs,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+      });
       return {
         ok: true,
         channel: "antigravity:agentapi(win-bat)",
@@ -241,6 +301,26 @@ export class AntigravityAdapter implements AgentAdapter {
   }): Promise<SpawnAdapterResult> {
     const inv = resolveAgentApiCommand(this.overrideCmd);
     const args: string[] = ["new-conversation"];
+    const spawnChannel = inv.isWindowsBat
+      ? "antigravity:agentapi-spawn(win-bat)"
+      : "antigravity:agentapi-spawn";
+
+    // 执行前校验项目 id 和 model
+    try {
+      assertSafeId(params.native_project_id, {
+        forCmd: viaCmd(inv),
+        label: "native_project_id",
+      });
+      if (params.model && params.model.trim().length > 0) {
+        assertSafeModel(params.model.trim());
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        channel: spawnChannel,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
 
     if (params.model && params.model.trim().length > 0) {
       args.push(`--model=${params.model.trim()}`);
@@ -271,28 +351,17 @@ export class AntigravityAdapter implements AgentAdapter {
 
     args.push(promptText);
 
-    const childEnv = buildCleanChildEnv({
+    const plan = planExec(inv, args, {
       ANTIGRAVITY_PROJECT_ID: params.native_project_id,
     });
 
     try {
-      const { stdout, stderr } = inv.isWindowsBat
-        ? await execFileAsync(
-            "cmd.exe",
-            ["/d", "/c", inv.command, ...inv.prefixArgs, ...args],
-            {
-              env: childEnv,
-              timeout: this.timeoutMs,
-              windowsHide: true,
-              maxBuffer: 4 * 1024 * 1024,
-            },
-          )
-        : await execFileAsync(inv.command, [...inv.prefixArgs, ...args], {
-            env: childEnv,
-            timeout: this.timeoutMs,
-            windowsHide: true,
-            maxBuffer: 4 * 1024 * 1024,
-          });
+      const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+        env: plan.env,
+        timeout: this.timeoutMs,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+      });
 
       const parsed = JSON.parse(stdout) as {
         response?: { newConversation?: { conversationId?: string } };
@@ -339,17 +408,13 @@ export class AntigravityAdapter implements AgentAdapter {
     }
     const inv = resolveAgentApiCommand(this.overrideCmd);
     try {
-      const result = inv.isWindowsBat
-        ? await execFileAsync(
-            "cmd.exe",
-            ["/d", "/c", inv.command, ...inv.prefixArgs, "get-conversation-metadata", nativeId],
-            { env: buildCleanChildEnv(), timeout: this.timeoutMs, windowsHide: true },
-          )
-        : await execFileAsync(
-            inv.command,
-            [...inv.prefixArgs, "get-conversation-metadata", nativeId],
-            { env: buildCleanChildEnv(), timeout: this.timeoutMs, windowsHide: true },
-          );
+      assertSafeId(nativeId, { forCmd: viaCmd(inv), label: "native_id" });
+      const plan = planExec(inv, ["get-conversation-metadata", nativeId]);
+      const result = await execFileAsync(plan.file, plan.args, {
+        env: plan.env,
+        timeout: this.timeoutMs,
+        windowsHide: true,
+      });
       return JSON.parse(result.stdout) as Record<string, unknown>;
     } catch {
       return null;

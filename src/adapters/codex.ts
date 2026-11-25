@@ -10,6 +10,7 @@ import {
   formatSpawnPromptFull,
 } from "../core/envelope.js";
 import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
+import { assertSafeId, assertSafeModel, sanitizeLogSegment } from "../core/validate.js";
 import {
   isReasoningEffort,
   REASONING_EFFORTS,
@@ -455,6 +456,17 @@ export class CodexAdapter implements AgentAdapter {
       };
     }
 
+    // 执行前校验 native_id（直接调 codex，不经 cmd.exe，允许 %XX）
+    try {
+      assertSafeId(peer.native_id, { forCmd: false, label: "native_id" });
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "codex:queue+exec-resume",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const content = formatFullEnvelope(message, fromPeer, peer);
     const hostCodexHome = resolveCodexHome(this.overrideHome);
     const childEnv = buildCleanChildEnv({
@@ -526,7 +538,7 @@ export class CodexAdapter implements AgentAdapter {
       codexBin,
       args: resumeArgs,
       stdinPayload: resumePrompt,
-      logPrefix: `codex-resume-${peer.native_id.slice(0, 8)}`,
+      logPrefix: `codex-resume-${sanitizeLogSegment(peer.native_id.slice(0, 8), 8)}`,
       waitTimeoutMs: Math.min(this.spawnStartTimeoutMs, 10_000),
       expectThreadId: false,
       codexHome: hostCodexHome,
@@ -576,6 +588,17 @@ export class CodexAdapter implements AgentAdapter {
       };
     }
 
+    // Codex 的项目 id 是路径、不经 shell，不按 id 规则校验；只校验 model
+    try {
+      if (params.model?.trim()) assertSafeModel(params.model.trim());
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "codex:exec-spawn",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const workDir =
       cleanWindowsExtendedPath(params.workspace_path) ||
       cleanWindowsExtendedPath(params.native_project_id) ||
@@ -608,7 +631,7 @@ export class CodexAdapter implements AgentAdapter {
       codexBin,
       args,
       stdinPayload: promptText,
-      logPrefix: `codex-spawn-${params.project_name.slice(0, 12)}`,
+      logPrefix: `codex-spawn-${sanitizeLogSegment(params.project_name.slice(0, 12), 12)}`,
       waitTimeoutMs: this.spawnStartTimeoutMs,
       expectThreadId: true,
       codexHome: hostCodexHome,

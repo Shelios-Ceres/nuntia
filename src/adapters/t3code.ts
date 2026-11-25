@@ -8,6 +8,12 @@ import {
   formatSpawnPromptFull,
 } from "../core/envelope.js";
 import { buildCleanChildEnv } from "../core/paths.js";
+import {
+  assertSafeId,
+  assertSafeModel,
+  parseWindowsShim,
+  type WindowsShim,
+} from "../core/validate.js";
 import type {
   AgentAdapter,
   Message,
@@ -255,18 +261,28 @@ export function discoverT3CodeState(options?: {
 function runT3Command(params: {
   t3Cmd: string;
   isWindowsBatch: boolean;
+  /** .cmd 外壳解析结果；有值就直接调 exe（带上外壳 set 的环境变量），不经 cmd.exe。 */
+  shim?: WindowsShim | null;
   args: string[];
   stdinText?: string;
   timeoutMs: number;
 }): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const bin = params.isWindowsBatch ? "cmd.exe" : params.t3Cmd;
-    const finalArgs = params.isWindowsBatch
-      ? ["/d", "/c", params.t3Cmd, ...params.args]
-      : params.args;
+    const shim = params.isWindowsBatch ? params.shim ?? null : null;
+    const bin = shim
+      ? shim.command
+      : params.isWindowsBatch
+        ? "cmd.exe"
+        : params.t3Cmd;
+    const finalArgs = shim
+      ? [...shim.prefixArgs, ...params.args]
+      : params.isWindowsBatch
+        ? ["/d", "/c", params.t3Cmd, ...params.args]
+        : params.args;
 
     const child = spawn(bin, finalArgs, {
-      env: buildCleanChildEnv(),
+      // 外壳里 set 的变量（如 ELECTRON_RUN_AS_NODE）要在清理环境之后再加上
+      env: buildCleanChildEnv(shim ? shim.env : undefined),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -322,6 +338,16 @@ function runT3Command(params: {
       }
     }
   });
+}
+
+/** 解析 .cmd 外壳；解析失败返回 forCmd=true，调用方要用严格规则校验参数。 */
+function planT3Launch(cmd: { command: string; isWindowsBatch: boolean }): {
+  shim: WindowsShim | null;
+  forCmd: boolean;
+} {
+  if (!cmd.isWindowsBatch) return { shim: null, forCmd: false };
+  const shim = parseWindowsShim(cmd.command);
+  return { shim, forCmd: shim === null };
 }
 
 function parseJsonObjectFromOutput(raw: string): Record<string, unknown> | null {
@@ -396,6 +422,17 @@ export class T3CodeAdapter implements AgentAdapter {
       };
     }
 
+    const launch = planT3Launch(cmd);
+    try {
+      assertSafeId(peer.native_id, { forCmd: launch.forCmd, label: "native_id" });
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "t3code:thread-send",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const envelope = formatFullEnvelope(message, fromPeer, peer);
     const args = ["thread", "send", peer.native_id, "-", "--json"];
     if (this.overrideHome) {
@@ -406,6 +443,7 @@ export class T3CodeAdapter implements AgentAdapter {
       const res = await runT3Command({
         t3Cmd: cmd.command,
         isWindowsBatch: cmd.isWindowsBatch,
+        shim: launch.shim,
         args,
         stdinText: envelope,
         timeoutMs: this.timeoutMs,
@@ -470,6 +508,26 @@ export class T3CodeAdapter implements AgentAdapter {
       };
     }
 
+    // 执行前校验：项目 id（UUID）、model；回退用 workspace_path 时只挡命令行元字符
+    const launch = planT3Launch(cmd);
+    try {
+      if (params.native_project_id?.trim()) {
+        assertSafeId(targetProject, { forCmd: launch.forCmd, label: "native_project_id" });
+      } else if (
+        targetProject.startsWith("-") ||
+        (launch.forCmd && /[\r\n%^&|<>!"`]/.test(targetProject))
+      ) {
+        throw new Error("Invalid workspace_path for T3 Code spawn.");
+      }
+      if (params.model?.trim()) assertSafeModel(params.model.trim());
+    } catch (err) {
+      return {
+        ok: false,
+        channel: "t3code:thread-start",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     const promptText = formatSpawnPromptFull({
       agentKind: "t3code",
       message: params.message,
@@ -486,14 +544,22 @@ export class T3CodeAdapter implements AgentAdapter {
       params.title?.trim() || params.message.subject || "",
       80,
     );
-    if (cleanTitle) {
-      args.push("--title", cleanTitle);
+    // 开头的 - 去掉，免得被 t3 当成命令行选项
+    const safeTitle = cleanTitle.replace(/^-+/, "").trim();
+    if (safeTitle) {
+      args.push("--title", safeTitle);
     }
     if (params.provider?.trim()) {
-      args.push("--provider", sanitizeCliFlagValue(params.provider, 40));
+      const provider = sanitizeCliFlagValue(params.provider, 40);
+      try {
+        assertSafeId(provider, { forCmd: true });
+      } catch (err) {
+        throw new Error(`Invalid T3 provider "${provider}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+      args.push("--provider", provider);
     }
     if (params.model?.trim()) {
-      args.push("--model", sanitizeCliFlagValue(params.model, 80));
+      args.push("--model", params.model.trim());
     }
     args.push("--json", targetProject, "-");
 
@@ -501,6 +567,7 @@ export class T3CodeAdapter implements AgentAdapter {
       const res = await runT3Command({
         t3Cmd: cmd.command,
         isWindowsBatch: cmd.isWindowsBatch,
+        shim: launch.shim,
         args,
         stdinText: promptText,
         timeoutMs: this.timeoutMs,

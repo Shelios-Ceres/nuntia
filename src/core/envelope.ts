@@ -121,7 +121,7 @@ export function formatWindowsBatchSafeNotice(
   const parts: string[] = [
     `[NUNTIA RELAY]`,
     `msg_id=${message.msg_id}`,
-    `thread_id=${message.thread_id}`,
+    `thread_id=${sanitizeForWindowsBatch(message.thread_id)}`,
     `from=@${fromAlias}`,
     `subject=${subject}`,
     `requires_reply=${message.requires_reply}`,
@@ -150,9 +150,9 @@ export function formatWindowsBatchSafeNotice(
 }
 
 export function formatPushTitle(message: Message, fromPeer: Peer | null): string {
-  const sender = fromPeer
-    ? `@${fromPeer.qualified_alias}`
-    : message.from_peer_id;
+  const sender = sanitizeForWindowsBatch(
+    fromPeer ? `@${fromPeer.qualified_alias}` : message.from_peer_id,
+  );
   const cleanSubject = sanitizeForWindowsBatch(message.subject).slice(0, 60);
   return `Nuntia: ${sender} to ${cleanSubject || "Message"}`;
 }
@@ -171,7 +171,7 @@ export function formatSpawnPromptWindowsBatchSafe(params: {
   const parts: string[] = [
     `[NUNTIA SPAWN]`,
     `msg_id=${message.msg_id}`,
-    `thread_id=${message.thread_id}`,
+    `thread_id=${sanitizeForWindowsBatch(message.thread_id)}`,
     `from=@${fromAlias}`,
     `project=${sanitizeForWindowsBatch(projectName)}`,
   ];

@@ -1,9 +1,11 @@
 export * from "./types.js";
 export * from "./paths.js";
+export * from "./config.js";
 export * from "./dispatcher.js";
 export * from "./envelope.js";
 export * from "./db.js";
 export * from "./relay.js";
+export * from "./validate.js";
 export {
   AntigravityAdapter,
   isIsolatedAntigravityEnv,

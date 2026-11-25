@@ -26,7 +26,7 @@ Nuntia connects your Codex threads with other Codex threads and Antigravity conv
      - `true`: receiver should call `nuntia_reply` once with concrete results.
 
 3. **Start a new Codex, Antigravity, or T3 Code conversation (`nuntia_spawn`)**:
-   - Spawn a new **Codex** session in any local directory: `nuntia_spawn(session_id="...", agent_kind="codex", workspace_path="d:/YourProject", alias="...", model="gpt-6.2-astra", effort="high", prompt="...")` (`effort` supports `none|minimal|low|medium|high|xhigh|ultra|max`).
+   - Spawn a new **Codex** session in an allowed directory: `nuntia_spawn(session_id="...", agent_kind="codex", workspace_path="d:/YourProject", alias="...", model="gpt-6.2-astra", effort="high", prompt="...")` (`effort` supports `none|minimal|low|medium|high|xhigh|ultra|max`). Allowed spawn directories: already-known project directories, or anything under `spawn.workspace_roots` in `~/.nuntia/config.json` (other directories are rejected).
    - Spawn a new **Antigravity** session in any known project from `spawnable_projects`: `nuntia_spawn(session_id="...", agent_kind="antigravity", project="Nuntia", alias="...", prompt="...")`.
    - Spawn a new **T3 Code** thread in any T3 Code project: `nuntia_spawn(session_id="...", agent_kind="t3code", project="Plugin", provider="codex", model="gpt-6.2-astra", prompt="...")`.
 
