@@ -8,7 +8,7 @@ import { getNuntiaHome } from "./paths.js";
  *
  * {
  *   "spawn": {
- *     "allow_elevated_permission_modes": true,   // 是否允许 nuntia_spawn 以 bypassPermissions / auto 模式开 Claude 会话
+ *     "allow_elevated_permission_modes": true,   // 是否允许 nuntia_spawn 以 bypassPermissions / auto 模式开 Claude 会话（不写时默认 false）
  *     "workspace_roots": ["D:\\", "E:\\"]          // spawn 时允许的工作目录根；另外已登记的项目目录总是允许
  *   }
  * }
@@ -22,8 +22,9 @@ export interface NuntiaConfig {
 
 export const DEFAULT_NUNTIA_CONFIG: NuntiaConfig = {
   spawn: {
-    // 用户 2026-11-25 定：保持开启，方便其他 agent 拉起新会话；每次使用会记审计日志
-    allow_elevated_permission_modes: true,
+    // 代码默认关（fail-closed），需要的机器在 config.json 里显式打开。
+    // 用户 2026-11-25 定：本机保持开启（~/.nuntia/config.json 里写 true），每次使用记审计日志。
+    allow_elevated_permission_modes: false,
     // 没有配置时只允许已登记的项目目录
     workspace_roots: [],
   },

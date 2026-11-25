@@ -73,17 +73,70 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     env = createTempEnv();
     process.env.NUNTIA_HOME = env.dir;
     try {
+      // 没有配置文件：提权开关默认关
       assert.deepEqual(loadNuntiaConfig(), {
-        spawn: { allow_elevated_permission_modes: true, workspace_roots: [] },
+        spawn: { allow_elevated_permission_modes: false, workspace_roots: [] },
       });
       writeConfig(env, { allow_elevated_permission_modes: false, workspace_roots: ["D:\\", "E:\\", 3, ""] });
       assert.deepEqual(loadNuntiaConfig(), {
         spawn: { allow_elevated_permission_modes: false, workspace_roots: ["D:\\", "E:\\"] },
       });
-      // 文件在但写坏了：提权开关按“关”处理
+      // 配置文件只写了 workspace_roots：开关仍是默认的“关”
+      writeConfig(env, { workspace_roots: ["D:\\"] });
+      assert.equal(loadNuntiaConfig().spawn.allow_elevated_permission_modes, false);
+      // 先写成“开”，再把文件写坏：按“关”处理（不是退回某个碰巧等于关的默认值）
+      writeConfig(env, { allow_elevated_permission_modes: true });
+      assert.equal(loadNuntiaConfig().spawn.allow_elevated_permission_modes, true);
       fs.writeFileSync(path.join(env.dir, "config.json"), "{ not json", "utf8");
       assert.equal(loadNuntiaConfig().spawn.allow_elevated_permission_modes, false);
     } finally {
+      env.cleanup();
+    }
+  });
+
+  it("refuses elevated spawns without a config file, and allows them with this machine's config", async () => {
+    // 本机 C:\Users\alice\.nuntia\config.json 的内容（2026-11-25 写入），这里照抄到临时目录，测试不读用户本机的文件
+    const MACHINE_CONFIG = { allow_elevated_permission_modes: true, workspace_roots: ["D:\\", "E:\\"] };
+
+    // 1) 没有配置文件：提权模式被拒，普通模式只能去已知项目
+    const noCfg = setup(null);
+    try {
+      assert.equal(fs.existsSync(path.join(env.dir, "config.json")), false);
+      noCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.dir, workspace_path: env.dir });
+      for (const mode of ["bypassPermissions", "auto"]) {
+        await assert.rejects(
+          noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, permission_mode: mode, prompt: "x" }),
+          /disabled by spawn\.allow_elevated_permission_modes/,
+        );
+      }
+      const plain = await noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, prompt: "plain" });
+      assert.equal(plain.succeeded, true);
+    } finally {
+      noCfg.store.close();
+      env.cleanup();
+    }
+
+    // 2) 本机配置：提权模式放行并记审计；D:\ 和 E:\ 下的目录都在允许范围内
+    const withCfg = setup(MACHINE_CONFIG);
+    try {
+      const cfg = loadNuntiaConfig();
+      assert.deepEqual(cfg, { spawn: MACHINE_CONFIG });
+      if (process.platform === "win32") {
+        assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("D:\\work\\Nuntia", [], cfg));
+        assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("E:\\Sample-proj-Update", [], cfg));
+        assert.throws(() => assertSpawnWorkspaceAllowed("C:\\Windows", [], cfg), /outside the allowed locations/);
+      }
+      // 临时目录在 C 盘，借一个已知项目来放行，只验证提权模式本身
+      withCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.dir, workspace_path: env.dir });
+      for (const mode of ["bypassPermissions", "auto"]) {
+        const r = await withCfg.relay.spawn({ from_peer_id: withCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, permission_mode: mode, prompt: mode });
+        assert.equal(r.succeeded, true);
+      }
+      assert.deepEqual(withCfg.calls.map((c) => c.permission_mode), ["bypassPermissions", "auto"]);
+      const audit = fs.readFileSync(path.join(env.dir, "logs", "spawn-audit.log"), "utf8").trim().split("\n");
+      assert.equal(audit.length, 2);
+    } finally {
+      withCfg.store.close();
       env.cleanup();
     }
   });
@@ -171,12 +224,12 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     }
   });
 
-  it("keeps bypassPermissions/auto available by default and writes one audit line per use", async () => {
+  it("allows bypassPermissions/auto when the local config turns them on, and writes one audit line per use", async () => {
     const { store, relay, calls, lead } = setup(null);
     try {
       const ws = path.join(env.dir, "ws");
       fs.mkdirSync(ws);
-      writeConfig(env, { workspace_roots: [ws] });
+      writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       for (const mode of ["bypassPermissions", "auto", "acceptEdits"]) {
         const r = await relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "claude", workspace_path: ws, permission_mode: mode, prompt: `mode ${mode}` });
         assert.equal(r.succeeded, true);
@@ -230,7 +283,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   });
 
   it("does not let a self-reported workspace_path bypass the roots (register, then spawn without a path)", async () => {
-    const { store, relay, calls } = setup({ workspace_roots: [] });
+    const { store, relay, calls } = setup({ allow_elevated_permission_modes: true, workspace_roots: [] });
     try {
       const outside = path.join(env.dir, "self-reported");
       fs.mkdirSync(outside);
@@ -263,7 +316,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     try {
       const ws = path.join(env.dir, "ws");
       fs.mkdirSync(ws);
-      writeConfig(env, { workspace_roots: [ws] });
+      writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       // 会话 id 里不能有控制字符（换行等）
       assert.throws(
         () => store.upsertPeer({ agent_kind: "claude", native_id: "a\nb | permission_mode=plan", project_name: "Proj" }),
@@ -285,7 +338,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     try {
       const ws = path.join(env.dir, "ws");
       fs.mkdirSync(ws);
-      writeConfig(env, { workspace_roots: [ws] });
+      writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       // 没有 claude adapter 的进程只会把请求排进队列
       const queueOnly = new NuntiaRelay({ store, adapters: new AdapterRegistry([]) });
       const queued = await queueOnly.spawn({
@@ -306,7 +359,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
       assert.equal(calls.length, 0);
 
       // 日志目录写不进去（logs 是个文件）：提权 spawn 被拒，普通模式照常
-      writeConfig(env, { workspace_roots: [ws] });
+      writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       fs.writeFileSync(path.join(env.dir, "logs"), "not a directory");
       const denied = await relay.spawn({
         from_peer_id: lead.peer_id,

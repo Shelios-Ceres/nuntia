@@ -643,7 +643,7 @@ async function main() {
         "Optional reasoning effort override: Codex supports none|minimal|low|medium|high|xhigh|ultra|max; Claude Code supports low|medium|high|xhigh|max. Safely ignored for Antigravity.",
       ),
       permission_mode: ClaudePermissionModeSchema.optional().describe(
-        "For agent_kind='claude': optional --permission-mode override (acceptEdits [default], auto, bypassPermissions, manual, dontAsk, plan). bypassPermissions/auto can be disabled via spawn.allow_elevated_permission_modes in ~/.nuntia/config.json, and every such spawn is recorded in ~/.nuntia/logs/spawn-audit.log. Safely ignored for non-Claude hosts.",
+        "For agent_kind='claude': optional --permission-mode override (acceptEdits [default], auto, bypassPermissions, manual, dontAsk, plan). bypassPermissions/auto are refused unless spawn.allow_elevated_permission_modes is set to true in ~/.nuntia/config.json (off by default), and every such spawn is recorded in ~/.nuntia/logs/spawn-audit.log. Safely ignored for non-Claude hosts.",
       ),
       subject: z.string().optional().describe("Optional subject line for the initial task message."),
       prompt: z

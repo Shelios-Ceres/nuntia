@@ -1119,7 +1119,7 @@ export class NuntiaRelay {
     const agentKind: AgentKind = input.agent_kind ?? "antigravity";
     const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
     // 权限模式：最先检查，被拒时既不留下消息，也不会把目录登记成项目。
-    // bypassPermissions / auto 默认允许（用户 2026-11-25 定），每次使用都记一行审计日志。
+    // bypassPermissions / auto 由 spawn.allow_elevated_permission_modes 控制：代码默认关，本机配置里打开（用户 2026-11-25 定），每次使用都记一行审计日志。
     const normalizedPermissionMode: ClaudePermissionMode | null =
       input.permission_mode?.trim()
         ? resolveClaudePermissionMode(input.permission_mode)

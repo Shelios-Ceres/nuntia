@@ -2604,7 +2604,7 @@ process.exit(0);
     process.env.ELECTRON_RUN_AS_NODE = "1";
     process.env.CLAUDECODE = "1";
     // spawn 的工作目录要在允许的根目录下
-    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { workspace_roots: [workDir] } }));
+    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { allow_elevated_permission_modes: true, workspace_roots: [workDir] } }));
 
     const liveSid = "66666666-6666-4666-8666-666666666666";
     const exitedSid = "77777777-7777-4777-8777-777777777777";
