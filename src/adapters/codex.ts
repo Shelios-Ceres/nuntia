@@ -357,7 +357,7 @@ export function discoverCodexThreads(options?: {
  * - Push/Wake: tries `codex queue --thread <id> --message <envelope>` first (wakes active/loaded
  *   Codex Desktop or TUI sessions via shared app-server), and automatically falls back to
  *   `codex exec resume <id> - --skip-git-repo-check --json` for unloaded/sleeping threads.
- * - Spawn: launches a new Codex thread in any local workspace directory via
+ * - Spawn: launches a new Codex thread in an allowed workspace directory (known project or under spawn.workspace_roots) via
  *   `codex exec -C <dir> --skip-git-repo-check --json -`, returning the real thread_id on
  *   `thread.started`.
  * - Discovery: read-only inspection of `~/.codex/state_5.sqlite` for live threads + UI names.
