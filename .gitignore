@@ -6,3 +6,7 @@ Thumbs.db
 
 # 私有的多会话工作流记录（ROLE、QUEUE、LOG）
 notes/
+
+# 本机工具 试点在本项目加的本机配置（含本机路径，不进发布物）
+.mcp.json
+.claude/
