@@ -81,5 +81,5 @@ fs.rmSync(targetPluginDir, { recursive: true, force: true });
 console.log(`Removed Nuntia Antigravity plugin: ${targetPluginDir}`);
 console.log(`Backup saved before removal at: ${backupPluginDir}`);
 console.log(
-  "Note: T3 Code's Antigravity profiles may contain links pointing at this plugin's dist; they are now dangling. Run `npm run uninstall:t3code` separately to clean them up.",
+  "Note: T3 Code's Antigravity profiles may contain links pointing at this plugin's dist; they are now dangling. Run `nuntia uninstall t3code` (or `npm run uninstall:t3code` in a source checkout) to clean them up.",
 );

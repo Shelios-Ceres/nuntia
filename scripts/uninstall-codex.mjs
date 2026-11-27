@@ -62,8 +62,7 @@ function isNuntiaHookEntry(group) {
   return hooks.some(
     (h) =>
       typeof h?.command === "string" &&
-      (h.command.includes("codex-hook-runner.mjs") ||
-        h.command.includes("nuntia")),
+      h.command.includes("codex-hook-runner.mjs"),
   );
 }
 

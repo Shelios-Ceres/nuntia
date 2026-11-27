@@ -48,6 +48,7 @@
 - `~/.nuntia/config.json` 本机配置文件，见上文 spawn 规则。
 - 首次安装引导：配置文件不存在时，安装脚本在终端里询问 `spawn.workspace_roots`，直接回车表示只允许已知项目。非交互环境不提问，可以用 `NUNTIA_WORKSPACE_ROOTS` 传值（多个路径用系统的路径分隔符隔开）。已有的配置文件一律不动。
 - Codex 和 Antigravity 的卸载脚本：`npm run uninstall:codex`、`npm run uninstall:antigravity`。Antigravity 的安装和卸载都支持用 `NUNTIA_GEMINI_HOME` 指定 `~/.gemini` 的位置。
+- `nuntia install <claude|codex|antigravity|t3code|all>` 和 `nuntia uninstall <...>`：只装了 npm 包也能装、能卸，不用 build。和仓库里的 `npm run install:*` 调用的是同一份脚本。
 - `package.json` 加了 `files` 字段和 `prepack`，npm 包里带 `dist/`、插件模板和安装/卸载脚本。
 - 三平台 CI（Windows、macOS、Ubuntu）。
 

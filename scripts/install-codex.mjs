@@ -74,8 +74,7 @@ function isNuntiaHookEntry(group) {
   return hooks.some(
     (h) =>
       typeof h?.command === "string" &&
-      (h.command.includes("codex-hook-runner.mjs") ||
-        h.command.includes("nuntia")),
+      h.command.includes("codex-hook-runner.mjs"),
   );
 }
 
@@ -127,6 +126,17 @@ if (
   !fs.existsSync(path.join(distDir, "codex-hook-runner.mjs"))
 ) {
   console.error("Build artifacts not found in dist/. Run `npm run build` first.");
+  process.exit(1);
+}
+
+// 先确认 codex 命令能跑，再动任何文件：没装 Codex 时给一句说明，不留半成品目录
+try {
+  execFileSync(resolveCodexBin(), ["--version"], { stdio: "ignore", windowsHide: true });
+} catch {
+  console.error(
+    "Codex CLI not found (tried CODEX_CLI_PATH, the default install location and `codex` on PATH). " +
+      "Install Codex first, or set CODEX_CLI_PATH to the codex executable. Nothing was changed.",
+  );
   process.exit(1);
 }
 

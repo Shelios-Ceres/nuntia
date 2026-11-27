@@ -103,3 +103,27 @@ describe("first-run config (workspace_roots guide)", () => {
     assert.deepEqual(parseWorkspaceRoots("   ").roots, []);
   });
 });
+
+describe("nuntia install/uninstall CLI", () => {
+  it("rejects an unknown host with usage and exit code 2", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const r = spawnSync(process.execPath, [path.resolve("dist/cli.mjs"), "install", "nope"], {
+      encoding: "utf8",
+      env: { ...process.env, NUNTIA_HOME: path.join(base, "cli-home") },
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /Usage: nuntia install <antigravity\|codex\|claude\|t3code\|all>/);
+  });
+
+  it("explains itself when run from a host's installed copy (no scripts/ next to dist/)", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const copy = path.join(base, "installed-copy", "dist");
+    fs.cpSync(path.resolve("dist"), copy, { recursive: true });
+    const r = spawnSync(process.execPath, [path.join(copy, "cli.mjs"), "uninstall", "claude"], {
+      encoding: "utf8",
+      env: { ...process.env, NUNTIA_HOME: path.join(base, "cli-home") },
+    });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Cannot find Nuntia's uninstall scripts/);
+  });
+});

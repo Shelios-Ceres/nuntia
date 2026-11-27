@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   discoverClaudeSessions,
   discoverCodexThreads,
@@ -67,6 +69,14 @@ function parseArgs(argv: string[]): {
  * 开闸前检查各宿主已安装的副本是不是新版本（看打包后的代码里有没有闸门索引名）。
  * T3 Code 的副本分散在各个 profile 里，这里不查，需要人工确认。
  */
+/** Antigravity 插件目录，和 scripts/install-antigravity.mjs 一致：认 NUNTIA_GEMINI_HOME。 */
+function antigravityPluginDir(): string {
+  const geminiHome = process.env.NUNTIA_GEMINI_HOME?.trim()
+    ? path.resolve(process.env.NUNTIA_GEMINI_HOME.trim())
+    : path.join(os.homedir(), ".gemini");
+  return path.join(geminiHome, "config", "plugins", "nuntia");
+}
+
 function findStaleInstalledCopies(): string[] {
   const home = os.homedir();
   const claudeDir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
@@ -74,7 +84,7 @@ function findStaleInstalledCopies(): string[] {
   const copies = [
     path.join(claudeDir, "nuntia", "dist"),
     path.join(codexHome, "nuntia", "dist"),
-    path.join(home, ".gemini", "config", "plugins", "nuntia", "dist"),
+    path.join(antigravityPluginDir(), "dist"),
   ];
   const stale: string[] = [];
   for (const dir of copies) {
@@ -111,6 +121,8 @@ Usage:
   nuntia flush [--agent antigravity]
   nuntia watch-dispatch [--agent antigravity] [--interval 400]
   nuntia aliases agent-scoped [on [--force]|off|status]
+  nuntia install <claude|codex|antigravity|t3code|all> [--force]   (--force: t3code only, write into panel-managed profiles)
+  nuntia uninstall <claude|codex|antigravity|t3code|all>
   nuntia doctor
 
 Addresses: @<agent>:<project>/<alias> (e.g. @claude:Nuntia/Nuntia-Lead; agy/t3 shorthands accepted).
@@ -123,6 +135,47 @@ upgraded hosts regardless of this gate, so upgrade all hosts together.
 `);
 }
 
+const INSTALL_HOSTS = ["antigravity", "codex", "claude", "t3code"] as const;
+
+/**
+ * `nuntia install|uninstall <host>`：调用包里的 scripts/(un)install-<host>.mjs，
+ * 和仓库里的 `npm run install:<host>` 走同一份脚本，只是不先 build（npm 包里 dist 已经是建好的）。
+ * 返回进程退出码。
+ */
+function runHostInstaller(action: "install" | "uninstall", hostArg: string | undefined, extraArgs: string[] = []): number {
+  const host = (hostArg ?? "").trim().toLowerCase().replace(/^agy$/, "antigravity").replace(/^t3$/, "t3code");
+  const hosts: readonly string[] = host === "all" ? INSTALL_HOSTS : [host];
+  if (!host || hosts.some((h) => !(INSTALL_HOSTS as readonly string[]).includes(h))) {
+    console.error(`Usage: nuntia ${action} <${[...INSTALL_HOSTS, "all"].join("|")}>`);
+    return 2;
+  }
+  // dist/cli.mjs（或同目录的 chunk）往上一级就是包根目录
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const scriptsDir = path.join(pkgRoot, "scripts");
+  if (!fs.existsSync(path.join(scriptsDir, `${action}-claude.mjs`))) {
+    console.error(
+      `Cannot find Nuntia's ${action} scripts next to this CLI (${scriptsDir}).\n` +
+        "Run this command from the npm package (npm i -g nuntia) or a source checkout, not from a copy installed into a host.",
+    );
+    return 1;
+  }
+  let failed = 0;
+  for (const h of hosts) {
+    const script = path.join(scriptsDir, `${action}-${h}.mjs`);
+    if (hosts.length > 1) console.log(`\n== nuntia ${action} ${h} ==`);
+    const r = spawnSync(process.execPath, [script, ...extraArgs], { stdio: "inherit", windowsHide: true });
+    if (r.status !== 0) {
+      failed++;
+      console.error(`nuntia ${action} ${h} failed (exit ${r.status ?? r.signal ?? r.error?.message}).`);
+    }
+  }
+  if (hosts.length > 1 && failed > 0) console.error(`\n${failed} of ${hosts.length} hosts failed.`);
+  if (action === "install" && failed < hosts.length) {
+    console.log("\nRestart the host apps (and their MCP servers) to load the new Nuntia version.");
+  }
+  return failed > 0 ? 1 : 0;
+}
+
 async function main(): Promise<void> {
   const { command, positionals, flags } = parseArgs(process.argv.slice(2));
 
@@ -131,8 +184,20 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "install" || command === "uninstall") {
+    // parseArgs 会把 `--force t3code` 里的 t3code 当成 --force 的值，这里还原成 host
+    let host = positionals[0];
+    let force = flags.force === true || flags.force === "true";
+    if (typeof flags.force === "string" && flags.force !== "true" && flags.force !== "false") {
+      if (!host) host = flags.force;
+      force = true;
+    }
+    process.exitCode = runHostInstaller(command, host, force ? ["--force"] : []);
+    return;
+  }
+
   if (command === "doctor") {
-    const pluginDir = path.join(os.homedir(), ".gemini", "config", "plugins", "nuntia");
+    const pluginDir = antigravityPluginDir();
     const agentApiInv = resolveAgentApiCommand();
     const agentApiBat = path.join(os.homedir(), ".gemini", "antigravity", "bin", "agentapi.bat");
     const codexHome = resolveCodexHome();
@@ -348,7 +413,7 @@ async function main(): Promise<void> {
         const stale = findStaleInstalledCopies();
         if (stale.length > 0) {
           throw new Error(
-            `These installed Nuntia copies predate agent-scoped aliases; reinstall them first (npm run install:all), restart their hosts, then retry. Use --force to skip this check.\n  ${stale.join("\n  ")}`,
+            `These installed Nuntia copies predate agent-scoped aliases; reinstall them first (nuntia install all, or npm run install:all in a source checkout), restart their hosts, then retry. Use --force to skip this check.\n  ${stale.join("\n  ")}`,
           );
         }
       }
