@@ -686,4 +686,69 @@ describe("S5 thread_id 与 S7 LIKE 转义", () => {
       store.close?.();
     }
   });
+
+  it("listPeers 的 project、query、workspace_contains 过滤里 _ 和 % 按字面处理（R8 ①）", () => {
+    const dir = mkTemp();
+    const store = new NuntiaStore({ dbPath: path.join(dir, "nuntia.db"), blobsDir: path.join(dir, "blobs") });
+    try {
+      const relay = new NuntiaRelay({ store, adapters: new AdapterRegistry([]) });
+      const a = relay.registerPeer({
+        agent_kind: "codex", native_id: "lp-1", project_name: "my_proj", alias: "alpha",
+        workspace_path: path.join(dir, "w_s"),
+      });
+      const b = relay.registerPeer({
+        agent_kind: "codex", native_id: "lp-2", project_name: "myxproj", alias: "beta",
+        workspace_path: path.join(dir, "wxs"),
+      });
+      const ids = (f) => store.listPeers({ ...f, include_hosted: true }).map((p) => p.peer_id).sort();
+
+      // 未转义时 _ 是单字符通配，"my_proj" 会把 myxproj 也带出来
+      assert.deepEqual(ids({ project: "my_proj" }), [a.peer_id]);
+      assert.deepEqual(ids({ project: "myxproj" }), [b.peer_id]);
+      // % 不是通配
+      assert.deepEqual(ids({ project: "my%proj" }), []);
+      assert.deepEqual(ids({ query: "my_p" }), [a.peer_id]);
+      assert.deepEqual(ids({ query: "%" }), []);
+      // 普通子串照常匹配
+      assert.deepEqual(ids({ query: "proj" }), [a.peer_id, b.peer_id].sort());
+      // 路径过滤：_ 字面匹配，反斜杠也按字面
+      assert.deepEqual(ids({ workspace_contains: "w_s" }), [a.peer_id]);
+      assert.deepEqual(ids({ workspace_contains: path.join(dir, "wxs") }), [b.peer_id]);
+    } finally {
+      store.close?.();
+    }
+  });
+
+  it("listPeers 的 query 每一列、workspace_contains 的 cwd 列都按字面匹配（R8 ①，逐列覆盖）", () => {
+    const dir = mkTemp();
+    const store = new NuntiaStore({ dbPath: path.join(dir, "nuntia.db"), blobsDir: path.join(dir, "blobs") });
+    try {
+      const ids = (f) => store.listPeers({ ...f, include_hosted: true }).map((p) => p.peer_id).sort();
+      // 每列放一对：带 _ 的和把 _ 换成 x 的。未转义时 _ 通配，两条都会命中
+      const cols = ["topic", "role", "summary", "last_user_input"];
+      cols.forEach((col, i) => {
+        const lit = store.upsertPeer({ agent_kind: "codex", native_id: `c${i}-lit`, project_name: "p", alias: `l${i}`, topic: "neutral", [col]: `k${i}_v${col}` });
+        const wild = store.upsertPeer({ agent_kind: "codex", native_id: `c${i}-wild`, project_name: "p", alias: `w${i}`, topic: "neutral", [col]: `k${i}xv${col}` });
+        assert.deepEqual(ids({ query: `k${i}_v` }), [lit.peer_id], col);
+        assert.deepEqual(ids({ query: `k${i}xv` }), [wild.peer_id], col);
+      });
+      // alias 列
+      const aLit = store.upsertPeer({ agent_kind: "codex", native_id: "al-lit", project_name: "p", alias: "al_q" });
+      store.upsertPeer({ agent_kind: "codex", native_id: "al-wild", project_name: "p", alias: "alxq" });
+      assert.deepEqual(ids({ query: "al_q" }), [aLit.peer_id]);
+      // peer_id 列：native_id 里的 _
+      const pLit = store.upsertPeer({ agent_kind: "codex", native_id: "pid_q", project_name: "p", alias: "pl" });
+      store.upsertPeer({ agent_kind: "codex", native_id: "pidxq", project_name: "p", alias: "pw" });
+      assert.deepEqual(ids({ query: "pid_q" }), [pLit.peer_id]);
+
+      // cwd 列，并写死反斜杠，不依赖操作系统的路径分隔符
+      const cLit = store.upsertPeer({ agent_kind: "codex", native_id: "cwd-lit", project_name: "p", alias: "cl", cwd: "Z:\\cw_d\\a" });
+      const cWild = store.upsertPeer({ agent_kind: "codex", native_id: "cwd-wild", project_name: "p", alias: "cw", cwd: "Z:\\cwxd\\a" });
+      assert.deepEqual(ids({ workspace_contains: "cw_d" }), [cLit.peer_id]);
+      assert.deepEqual(ids({ workspace_contains: "z:\\cwxd\\" }), [cWild.peer_id]);
+      assert.deepEqual(ids({ workspace_contains: "z:/cwxd" }), []);
+    } finally {
+      store.close?.();
+    }
+  });
 });

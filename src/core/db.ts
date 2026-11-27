@@ -1111,21 +1111,22 @@ export class NuntiaStore {
       params.push(filter.agent_kind);
     }
     if (filter?.project) {
-      clauses.push(`project_lower LIKE ?`);
-      params.push(`%${filter.project.toLowerCase()}%`);
+      // 过滤值按字面匹配：%、_ 和反斜杠都转义，配合 ESCAPE '\\'
+      clauses.push(`project_lower LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(filter.project.toLowerCase())}%`);
     }
     if (filter?.workspace_contains) {
       clauses.push(
-        `(LOWER(COALESCE(workspace_path, '')) LIKE ? OR LOWER(COALESCE(cwd, '')) LIKE ?)`,
+        `(LOWER(COALESCE(workspace_path, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(cwd, '')) LIKE ? ESCAPE '\\')`,
       );
-      const q = `%${filter.workspace_contains.toLowerCase()}%`;
+      const q = `%${escapeLike(filter.workspace_contains.toLowerCase())}%`;
       params.push(q, q);
     }
     if (filter?.query) {
       clauses.push(
-        `(project_lower LIKE ? OR alias_lower LIKE ? OR LOWER(COALESCE(topic, '')) LIKE ? OR LOWER(COALESCE(role, '')) LIKE ? OR LOWER(COALESCE(summary, '')) LIKE ? OR LOWER(COALESCE(last_user_input, '')) LIKE ? OR LOWER(peer_id) LIKE ?)`,
+        `(project_lower LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' OR LOWER(COALESCE(topic, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(role, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(summary, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(last_user_input, '')) LIKE ? ESCAPE '\\' OR LOWER(peer_id) LIKE ? ESCAPE '\\')`,
       );
-      const q = `%${filter.query.toLowerCase()}%`;
+      const q = `%${escapeLike(filter.query.toLowerCase())}%`;
       params.push(q, q, q, q, q, q, q);
     }
 
