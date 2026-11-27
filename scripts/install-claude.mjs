@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureFirstRunConfig } from "./lib/first-run-config.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -209,8 +210,8 @@ fs.writeFileSync(
 );
 
 // 5. Idempotently merge Nuntia lifecycle hooks into ~/.claude/settings.json
-// asyncRewake idle watcher stays opt-in (`NUNTIA_CLAUDE_REWAKE=1`) until verified in a live interactive Desktop/CLI tab
-const enableRewake = process.env.NUNTIA_CLAUDE_REWAKE === "1";
+// asyncRewake 空闲叫醒默认装（2026-11-27 用户定）；设 NUNTIA_CLAUDE_REWAKE=0 可以不装
+const enableRewake = process.env.NUNTIA_CLAUDE_REWAKE !== "0";
 const hookNodeToken = resolveHookNodeToken(nodeExec);
 const claudeHookEntryPath = path
   .join(targetDistDir, "claude-hook-runner.mjs")
@@ -255,3 +256,5 @@ console.log(`  CLAUDE.md    : ${claudeMdPath}`);
 if (backups.length > 0) {
   console.log(`  Backups      : ${backupDir}`);
 }
+
+await ensureFirstRunConfig();

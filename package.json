@@ -4,16 +4,32 @@
   "description": "Nuntia (青鸟 · agent-relay) — Lossless, active-wakeup inter-agent and cross-conversation messaging relay.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/nuntia.git"
+  },
   "bin": {
     "nuntia": "./dist/cli.mjs",
     "nuntia-mcp": "./dist/mcp-server.mjs"
   },
+  "files": [
+    "dist/*.mjs",
+    "plugins/",
+    "scripts/install-*.mjs",
+    "scripts/uninstall-*.mjs",
+    "scripts/lib/",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs",
+    "prepack": "npm run build",
     "install:antigravity": "npm run build && node scripts/install-antigravity.mjs",
+    "uninstall:antigravity": "node scripts/uninstall-antigravity.mjs",
     "install:codex": "npm run build && node scripts/install-codex.mjs",
+    "uninstall:codex": "node scripts/uninstall-codex.mjs",
     "install:claude": "npm run build && node scripts/install-claude.mjs",
     "uninstall:claude": "node scripts/uninstall-claude.mjs",
     "install:t3code": "npm run build && node scripts/install-t3code.mjs",

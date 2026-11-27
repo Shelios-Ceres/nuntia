@@ -95,7 +95,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   });
 
   it("refuses elevated spawns without a config file, and allows them with this machine's config", async () => {
-    // 本机 C:\Users\alice\.nuntia\config.json 的内容（2026-11-25 写入），这里照抄到临时目录，测试不读用户本机的文件
+    // 一份典型的本机配置（~/.nuntia/config.json），写到临时目录里用，测试不读用户本机的文件
     const MACHINE_CONFIG = { allow_elevated_permission_modes: true, workspace_roots: ["D:\\", "E:\\"] };
 
     // 1) 没有配置文件：提权模式被拒，普通模式只能去已知项目
@@ -123,7 +123,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
       assert.deepEqual(cfg, { spawn: MACHINE_CONFIG });
       if (process.platform === "win32") {
         assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("D:\\work\\Nuntia", [], cfg));
-        assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("E:\\Sample-proj-Update", [], cfg));
+        assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("E:\\SampleProj", [], cfg));
         assert.throws(() => assertSpawnWorkspaceAllowed("C:\\Windows", [], cfg), /outside the allowed locations/);
       }
       // 临时目录在 C 盘，借一个已知项目来放行，只验证提权模式本身

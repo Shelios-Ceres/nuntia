@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureFirstRunConfig } from "./lib/first-run-config.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -214,3 +215,5 @@ console.log(`  AGENTS.md  : ${agentsMdPath}`);
 if (backups.length > 0) {
   console.log(`  Backups    : ${backupDir}`);
 }
+
+await ensureFirstRunConfig();

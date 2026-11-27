@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureFirstRunConfig } from "./lib/first-run-config.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -9,13 +10,10 @@ const repoRoot = path.resolve(__dirname, "..");
 
 const distDir = path.join(repoRoot, "dist");
 const templateDir = path.join(repoRoot, "plugins", "antigravity");
-const targetPluginDir = path.join(
-  os.homedir(),
-  ".gemini",
-  "config",
-  "plugins",
-  "nuntia",
-);
+const geminiHome = process.env.NUNTIA_GEMINI_HOME?.trim()
+  ? path.resolve(process.env.NUNTIA_GEMINI_HOME.trim())
+  : path.join(os.homedir(), ".gemini");
+const targetPluginDir = path.join(geminiHome, "config", "plugins", "nuntia");
 
 function copyDirRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
@@ -122,3 +120,5 @@ console.log(`Installed Nuntia Antigravity plugin to: ${targetPluginDir}`);
 console.log(`  MCP entry    : ${mcpEntryPath}`);
 console.log(`  Hook entry   : ${hookEntryPath}`);
 console.log(`  Sidecar entry: ${cliEntryPath}`);
+
+await ensureFirstRunConfig();

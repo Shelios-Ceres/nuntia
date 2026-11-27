@@ -13,6 +13,11 @@ import {
   parseAgentAddress,
 } from "../dist/core.mjs";
 
+// 项目名靠路径末段推导。盘符加反斜杠的路径在 POSIX 上只是普通字符串（末段推不出来），
+// POSIX 上换成等价的绝对路径；Windows 上保持原来的写法。
+const winDir = (name, drive = "d") =>
+  process.platform === "win32" ? `${drive}:\\${name}` : `/work/${name}`;
+
 function createTempEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-alias-test-"));
   return {
@@ -127,7 +132,7 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
       const claude = store.upsertPeer({
         agent_kind: "claude",
         native_id: "claude-lead",
-        workspace_path: "D:\\work\\Nuntia",
+        workspace_path: winDir("Nuntia", "D"),
         alias: "nuntia-lead",
       });
       assert.equal(agy.qualified_alias, "antigravity:Nuntia/Nuntia-Lead");
@@ -139,7 +144,7 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
           store.upsertPeer({
             agent_kind: "claude",
             native_id: "claude-other",
-            workspace_path: "D:\\work\\Nuntia",
+            workspace_path: winDir("Nuntia", "D"),
             alias: "NUNTIA-LEAD",
           }),
         /already taken in project "Nuntia" by claude peer "claude:claude-lead"/,

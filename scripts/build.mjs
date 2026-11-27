@@ -31,4 +31,4 @@ await build({
   },
 });
 
-console.log("Built dist/ entries successfully.");
+console.error("Built dist/ entries successfully.");

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
@@ -236,9 +237,32 @@ for (const fileName of runtimeBundles) {
   });
 }
 
-// Sanity check: verify packaged files do not contain placeholders, personal paths, or private identifiers
-const leakPattern =
-  /(?:__NUNTIA_[A-Z_]+__|C:[\\/]Users[\\/](?!<)|\/Users\/(?!<)|[A-Za-z]:[\\/]Nuntia\b|\bexample_user\b|example|示例词|\bterra\b|\bmeridian\b|\bvista\b)/i;
+// Sanity check: verify packaged files do not contain placeholders, personal paths, or private identifiers.
+// 通用规则写在这里：占位符、用户主目录路径、本仓库和本机家目录的绝对路径。
+// 额外的私人词放在不进 git 的本地文件里，每行一个：
+// NUNTIA_LEAK_WORDS_FILE 指定，默认 <NUNTIA_HOME 或 ~/.nuntia>/leak-words.txt，文件不存在就跳过。
+// 本机用户名不单独当词匹配（runner、root、node 这类名字会误伤正常文本），只通过家目录路径拦截。
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const leakWords = [];
+const pathLeaks = [];
+for (const p of [repoRoot, os.homedir()]) {
+  const norm = path.resolve(p).replace(/[\\/]+$/, "");
+  if (norm.length < 4) continue; // 盘符根、/ 之类太宽，不加
+  // 反斜杠、正斜杠两种写法都拦
+  pathLeaks.push(norm.split(/[\\/]/).map(escapeRe).join("[\\\\/]+"));
+}
+const leakWordsFile =
+  process.env.NUNTIA_LEAK_WORDS_FILE?.trim() ||
+  path.join(process.env.NUNTIA_HOME?.trim() || path.join(os.homedir(), ".nuntia"), "leak-words.txt");
+if (fs.existsSync(leakWordsFile)) {
+  for (const line of fs.readFileSync(leakWordsFile, "utf8").split(/\r?\n/)) {
+    const w = line.trim();
+    if (w && !w.startsWith("#")) leakWords.push(w);
+  }
+}
+const genericLeak = String.raw`__NUNTIA_[A-Z_]+__|[A-Za-z]:[\\/]Users[\\/](?!<)|\/Users\/(?!<)|\/home\/(?!<)`;
+const wordLeak = leakWords.map((w) => (/^\w+$/.test(w) ? `\\b${escapeRe(w)}\\b` : escapeRe(w)));
+const leakPattern = new RegExp(`(?:${[genericLeak, ...pathLeaks, ...wordLeak].join("|")})`, "i");
 for (const fe of fileEntries) {
   const ext = path.extname(fe.arcPath).toLowerCase();
   if (ext === ".json" || ext === ".md" || ext === ".mjs" || ext === ".svg") {

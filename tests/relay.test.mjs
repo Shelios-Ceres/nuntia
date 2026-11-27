@@ -35,6 +35,11 @@ import {
   verifyMessageIntegrity,
 } from "../dist/core.mjs";
 
+const IS_WIN = process.platform === "win32";
+// 项目名靠路径末段推导。盘符加反斜杠的路径在 POSIX 上只是普通字符串（末段推不出来），
+// 所以 POSIX 上换成等价的绝对路径；Windows 上保持原来的写法。
+const winDir = (name, drive = "d") => (IS_WIN ? `${drive}:\\${name}` : `/work/${name}`);
+
 function createTempEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-test-"));
   const dbPath = path.join(dir, "nuntia.db");
@@ -86,19 +91,19 @@ describe("Nuntia Core Relay", () => {
       const p1 = store.upsertPeer({
         agent_kind: "antigravity",
         native_id: "11111111-aaaa-bbbb-cccc-000000000001",
-        workspace_path: "d:\\work\\Nuntia",
+        workspace_path: winDir("Nuntia"),
         last_user_input: "Build Nuntia inter-agent relay",
       });
       const p2 = store.upsertPeer({
         agent_kind: "antigravity",
         native_id: "22222222-aaaa-bbbb-cccc-000000000002",
-        workspace_path: "d:\\work\\Nuntia",
+        workspace_path: winDir("Nuntia"),
         last_user_input: "Write tests for Nuntia",
       });
       const p3 = store.upsertPeer({
         agent_kind: "antigravity",
         native_id: "33333333-aaaa-bbbb-cccc-000000000003",
-        workspace_path: "d:\\Terra",
+        workspace_path: winDir("Terra"),
         last_user_input: "Redesign Terra canvas UI",
       });
 
@@ -727,14 +732,17 @@ describe("Nuntia Core Relay", () => {
         attached_thread_parent_id TEXT
       );
     `);
+    // Windows 上 Codex 写的是带 \\?\ 前缀的路径；POSIX 上没有这种前缀
+    const meridianDir = winDir("Meridian", "D");
+    const meridianRaw = IS_WIN ? `\\\\?\\${meridianDir}` : meridianDir;
     const ins = cdb.prepare(
       `INSERT INTO threads (id, name, title, first_user_message, cwd, model, updated_at, archived, source, attached_thread_parent_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    ins.run("codex-thread-1", "Meridian-Misc", "Title 1", "Fix Meridian tray", "\\\\?\\D:\\Meridian", "gpt-6.2-astra", nowSec - 60, 0, "vscode", null);
-    ins.run("codex-subagent", "Guardian review", "Guardian review", "Review", "\\\\?\\D:\\Meridian", "gpt-6.2-astra", nowSec - 30, 0, "{\"subagent\":{\"other\":\"guardian\"}}", null);
-    ins.run("codex-archived", "Old chat", "Old chat", "Old", "\\\\?\\D:\\Meridian", "gpt-6.2-astra", nowSec - 10, 1, "vscode", null);
-    ins.run("codex-attached", "Child", "Child", "Child", "\\\\?\\D:\\Meridian", "gpt-6.2-astra", nowSec - 5, 0, "vscode", "codex-thread-1");
+    ins.run("codex-thread-1", "Meridian-Misc", "Title 1", "Fix Meridian tray", meridianRaw, "gpt-6.2-astra", nowSec - 60, 0, "vscode", null);
+    ins.run("codex-subagent", "Guardian review", "Guardian review", "Review", meridianRaw, "gpt-6.2-astra", nowSec - 30, 0, "{\"subagent\":{\"other\":\"guardian\"}}", null);
+    ins.run("codex-archived", "Old chat", "Old chat", "Old", meridianRaw, "gpt-6.2-astra", nowSec - 10, 1, "vscode", null);
+    ins.run("codex-attached", "Child", "Child", "Child", meridianRaw, "gpt-6.2-astra", nowSec - 5, 0, "vscode", "codex-thread-1");
     cdb.close();
 
     assert.equal(cleanWindowsExtendedPath("\\\\?\\D:\\work\\sample-app"), "D:\\work\\sample-app");
@@ -743,7 +751,7 @@ describe("Nuntia Core Relay", () => {
     assert.equal(discovered.length, 1);
     assert.equal(discovered[0].id, "codex-thread-1");
     assert.equal(discovered[0].name, "Meridian-Misc");
-    assert.equal(discovered[0].cwd, "D:\\Meridian");
+    assert.equal(discovered[0].cwd, meridianDir);
 
     const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
     const relay = new NuntiaRelay({ store });
@@ -1060,7 +1068,7 @@ process.exit(1);
       relay.registerPeer({
         agent_kind: "antigravity",
         native_id: "external-agy-1",
-        workspace_path: "D:\\work\\Nuntia",
+        workspace_path: winDir("Nuntia", "D"),
         alias: "external",
       });
 
@@ -2066,6 +2074,8 @@ describe("Claude Code first-class host integration", () => {
     const cfgDir = path.join(env.dir, "claude-cfg");
     const sessionsDir = path.join(cfgDir, "sessions");
     const projDir = path.join(cfgDir, "projects", "D--SampleProj");
+    const sampleDir = winDir("SampleProj", "D");
+    const sampleRaw = IS_WIN ? `\\\\?\\${sampleDir}` : sampleDir;
     const uuidExited = "11111111-1111-4111-8111-111111111111";
     const uuidLive = "22222222-2222-4222-8222-222222222222";
     const uuidSidechain = "33333333-3333-4333-8333-333333333333";
@@ -2080,7 +2090,7 @@ describe("Claude Code first-class host integration", () => {
         JSON.stringify({
           pid: 11111,
           sessionId: uuidLive,
-          cwd: "\\\\?\\D:\\SampleProj",
+          cwd: sampleRaw,
           startedAt: Date.now() - 10_000,
           updatedAt: Date.now() - 1_000,
           status: "busy",
@@ -2097,7 +2107,7 @@ describe("Claude Code first-class host integration", () => {
         JSON.stringify({
           pid: 99999,
           sessionId: "99999999-9999-4999-8999-999999999999",
-          cwd: "D:\\SampleProj",
+          cwd: sampleDir,
           status: "idle",
           kind: "interactive",
           name: "StaleZombie",
@@ -2112,13 +2122,13 @@ describe("Claude Code first-class host integration", () => {
           JSON.stringify({ type: "custom-title", customTitle: "RootHist", sessionId: uuidExited }),
           JSON.stringify({
             type: "user",
-            cwd: "D:\\SampleProj",
+            cwd: sampleDir,
             sessionId: uuidExited,
             message: { role: "user", content: "Inspect cross-platform routing" },
           }),
           JSON.stringify({
             type: "assistant",
-            cwd: "D:\\SampleProj",
+            cwd: sampleDir,
             message: { model: "claude-sonnet-4-6" },
           }),
         ].join("\n") + "\n",
@@ -2132,7 +2142,7 @@ describe("Claude Code first-class host integration", () => {
           type: "user",
           isSidechain: true,
           agentId: "a123",
-          cwd: "D:\\SampleProj",
+          cwd: sampleDir,
           sessionId: uuidExited,
           message: { role: "user", content: "Subagent internal prompt" },
         }) + "\n",
@@ -2145,7 +2155,7 @@ describe("Claude Code first-class host integration", () => {
         JSON.stringify({
           type: "user",
           isSidechain: true,
-          cwd: "D:\\SampleProj",
+          cwd: sampleDir,
           sessionId: uuidSidechain,
           message: { role: "user", content: "Sidechain prompt" },
         }) + "\n",
@@ -2165,7 +2175,7 @@ describe("Claude Code first-class host integration", () => {
       assert.equal(liveItem.is_live, true);
       assert.equal(liveItem.live_status, "busy");
       assert.equal(liveItem.entrypoint, "claude-desktop");
-      assert.equal(liveItem.cwd, "D:\\SampleProj");
+      assert.equal(liveItem.cwd, sampleDir);
       assert.ok(exitedItem);
       assert.equal(exitedItem.is_live, false);
       assert.equal(exitedItem.name, "RootHist");
@@ -2719,7 +2729,8 @@ process.exit(0);
       assert.ok(spawnCall.args.includes("high"));
       assert.equal(spawnCall.hasElectronVar, false);
       assert.equal(spawnCall.hasClaudeCodeVar, false);
-      assert.equal(path.resolve(spawnCall.cwd), path.resolve(workDir));
+      // macOS 的临时目录是符号链接（/var -> /private/var），子进程的 cwd 是真实路径，所以按真实路径比
+      assert.equal(fs.realpathSync.native(spawnCall.cwd), fs.realpathSync.native(workDir));
       assert.match(spawnCall.stdinText, /Audit module cleanly\./);
     } finally {
       if (prevNuntiaHome === undefined) delete process.env.NUNTIA_HOME;
@@ -2781,7 +2792,7 @@ process.exit(0);
 
     try {
       execFileSync(process.execPath, [path.resolve("scripts/install-claude.mjs")], {
-        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir },
+        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir, NUNTIA_HOME: env.dir },
         encoding: "utf8",
       });
 
@@ -2803,9 +2814,10 @@ process.exit(0);
       assert.ok(installedSettings.hooks.SessionEnd.length === 1);
       const stopHooks = installedSettings.hooks.Stop[0].hooks;
       assert.ok(stopHooks.some((h) => h.command.includes(" stop")));
+      // asyncRewake 默认装（2026-11-27 起）
       assert.equal(
         stopHooks.some((h) => h.asyncRewake === true),
-        false,
+        true,
       );
 
       const installedMd = fs.readFileSync(claudeMdPath, "utf8");
@@ -2813,21 +2825,21 @@ process.exit(0);
       assert.match(installedMd, /<!-- NUNTIA:BEGIN -->/);
       assert.match(installedMd, /<!-- NUNTIA:END -->/);
 
-      // Re-run with NUNTIA_CLAUDE_REWAKE=1 opts in to asyncRewake cleanly without duplicating hooks
+      // 设 NUNTIA_CLAUDE_REWAKE=0 重装：去掉 asyncRewake，且不重复添加 hook
       execFileSync(process.execPath, [path.resolve("scripts/install-claude.mjs")], {
-        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir, NUNTIA_CLAUDE_REWAKE: "1" },
+        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir, NUNTIA_HOME: env.dir, NUNTIA_CLAUDE_REWAKE: "0" },
         encoding: "utf8",
       });
       const rewakeSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
       assert.equal(rewakeSettings.hooks.Stop.length, 1);
       assert.equal(
         rewakeSettings.hooks.Stop[0].hooks.some((h) => h.asyncRewake === true),
-        true,
+        false,
       );
 
       // Clean uninstall removes ONLY Nuntia additions and keeps user settings verbatim
       execFileSync(process.execPath, [path.resolve("scripts/uninstall-claude.mjs")], {
-        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir },
+        env: { ...process.env, CLAUDE_CONFIG_DIR: cfgDir, NUNTIA_HOME: env.dir },
         encoding: "utf8",
       });
 

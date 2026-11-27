@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      # npm test = build + node --test tests/*.test.mjs
+      - run: npm test
+        env:
+          # 双保险：测试不碰 runner 上的真实家目录（~/.nuntia）。runner 上下文在 job 级 env 里不可用，所以放在步骤里
+          NUNTIA_HOME: ${{ runner.temp }}/nuntia-home
