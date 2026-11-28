@@ -137,6 +137,7 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 | `NUNTIA_DB_PATH` | 只改数据库文件路径。 | `<NUNTIA_HOME>/nuntia.db` |
 | `NUNTIA_CLAUDE_REWAKE` | 设为 `0` 时，给 Claude 安装时不装 `asyncRewake` hook。 | 默认安装 |
 | `NUNTIA_WORKSPACE_ROOTS` | 首次安装引导里 `spawn.workspace_roots` 的初始值（见下）。 | 未设置 |
+| `NUNTIA_SKIP_HOOKS` | 运行时开关，不是安装选项：在某个 Claude Code 或 Codex 进程的环境里设为 `1`（比如你自己的编排工具拉起的 worker），Nuntia 的 hook 在这个进程里什么都不做，它不会被登记，也不会被注入消息。 | 未设置 |
 
 ### 首次安装的引导
 

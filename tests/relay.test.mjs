@@ -972,7 +972,7 @@ process.exit(1);
       .prepare(
         `INSERT INTO projection_projects VALUES (?, ?, ?, ?, NULL, NULL)`,
       )
-      .run("proj-vista", "Vista", "D:\\work\\sample-app", "2026-11-22T05:00:00Z");
+      .run("proj-vista", "Vista", "D:\\work\\vista-app", "2026-11-22T05:00:00Z");
     tdb
       .prepare(
         `INSERT INTO projection_projects VALUES (?, ?, ?, ?, NULL, NULL)`,
@@ -1065,7 +1065,7 @@ process.exit(1);
       relay.registerPeer({
         agent_kind: "antigravity",
         native_id: "inner-agy-uuid-999",
-        workspace_path: "D:\\work\\sample-app",
+        workspace_path: "D:\\work\\vista-app",
       });
       relay.registerPeer({
         agent_kind: "antigravity",
@@ -2297,8 +2297,7 @@ describe("Claude Code first-class host integration", () => {
       CLAUDE_CONFIG_DIR: claudeCfg,
       CLAUDE_ENV_FILE: envFilePath,
       T3CODE_THREAD_ID: "",
-      AGENT_TEAM_WORKER: "",
-      CHORUS_WORKER: "",
+      NUNTIA_SKIP_HOOKS: "",
     };
 
     try {

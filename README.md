@@ -137,6 +137,7 @@ All are optional and only needed for non-default locations.
 | `NUNTIA_DB_PATH` | Overrides the database file path only. | `<NUNTIA_HOME>/nuntia.db` |
 | `NUNTIA_CLAUDE_REWAKE` | Set to `0` to skip the `asyncRewake` hook when installing for Claude. | installed |
 | `NUNTIA_WORKSPACE_ROOTS` | Initial `spawn.workspace_roots` for the first-run setup (see below). | unset |
+| `NUNTIA_SKIP_HOOKS` | Runtime switch, not an install option: set to `1` in the environment of a Claude Code or Codex process (for example a worker started by your own orchestration tool) to make Nuntia's hooks do nothing there, so that process is not registered and gets no messages injected. | unset |
 
 ### First-run setup
 

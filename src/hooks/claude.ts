@@ -28,7 +28,7 @@ export function isClaudeSubagentOrWorker(
   input: ClaudeHookInput,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (env.AGENT_TEAM_WORKER === "1" || env.CHORUS_WORKER === "1") {
+  if (env.NUNTIA_SKIP_HOOKS === "1") {
     return true;
   }
   if (input.agent_id?.trim() || input.parent_agent_id?.trim()) {

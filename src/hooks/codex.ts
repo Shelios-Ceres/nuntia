@@ -134,7 +134,7 @@ export async function handleCodexHook(
   rawStdin: string,
   storeOverride?: NuntiaStore,
 ): Promise<Record<string, unknown>> {
-  if (process.env.AGENT_TEAM_WORKER === "1" || process.env.CHORUS_WORKER === "1") {
+  if (process.env.NUNTIA_SKIP_HOOKS === "1") {
     return {};
   }
   let input: CodexHookInput = {};
