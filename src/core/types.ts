@@ -311,7 +311,18 @@ export interface PushResult {
   channel: string;
   detail?: string;
   error?: string;
+  /**
+   * 适配器主动没有推送（比如 delivery.allow_headless_resume 关闭，不恢复已退出的会话）。
+   * 不算投递失败：relay 把消息退回 queued 并写上 last_error 标记，等 hook 取走。
+   * 此时 error 是给人看的原因，要以 HEADLESS_DEFERRED_PREFIX 开头。
+   */
+  deferred?: boolean;
 }
+
+/** 因 allow_headless_resume 关闭而推迟的消息，last_error 的固定前缀（flush 时据此跳过，不反复推送）。 */
+export const HEADLESS_DEFERRED_PREFIX = "headless-resume-off: ";
+export const HEADLESS_DEFERRED_REASON =
+  "已入队，未恢复运行（allow_headless_resume 关闭）：消息保持 queued，等对方下次会话启动或回合结束时由 hook 取走。";
 
 export interface AgentAdapter {
   readonly kind: AgentKind;

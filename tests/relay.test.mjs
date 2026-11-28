@@ -288,7 +288,9 @@ describe("Nuntia Core Relay", () => {
       assert.match(safeNotice, new RegExp(res.message.msg_id));
 
       // Silent ACK must NOT trigger any push!
-      const acked = relay.ack(res.message.msg_id, "implemented and verified");
+      const acked = relay.ack(res.message.msg_id, "implemented and verified", {
+        callerSessionId: b.peer_id, // 只有收件人能 ack
+      });
       assert.equal(acked.status, "acked");
       assert.equal(acked.ack_note, "implemented and verified");
       assert.equal(pushed.length, 1);
@@ -1648,7 +1650,9 @@ process.exit(1);
     // spawn 的工作目录要在允许的根目录下：用临时目录里的配置，不读用户本机的 ~/.nuntia/config.json
     const prevNuntiaHomeForSpawn = process.env.NUNTIA_HOME;
     process.env.NUNTIA_HOME = env.dir;
-    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { workspace_roots: [env.dir] } }));
+    // 工作目录放在 NUNTIA_HOME 之外（NUNTIA_HOME 及其子目录在 spawn 拒绝清单里）
+    const spawnWsDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-test-ws-"));
+    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { workspace_roots: [spawnWsDir] } }));
 
     // 1. Validate allowlist & Codex argv builder
     assert.deepEqual(
@@ -1778,7 +1782,7 @@ process.exit(1);
         from_peer_id: "antigravity:lead-1",
         agent_kind: "codex",
         project: "Nuntia",
-        workspace_path: env.dir,
+        workspace_path: spawnWsDir,
         alias: "codex-low",
         model: "gpt-6.2-astra",
         effort: "low",
@@ -1797,7 +1801,7 @@ process.exit(1);
             from_peer_id: "antigravity:lead-1",
             agent_kind: "codex",
             project: "Nuntia",
-            workspace_path: env.dir,
+            workspace_path: spawnWsDir,
             effort: /** @type {any} */ ("turbo-invalid"),
             prompt: "Should reject",
           }),
@@ -1869,6 +1873,7 @@ process.exit(1);
       relay.close();
       if (prevNuntiaHomeForSpawn === undefined) delete process.env.NUNTIA_HOME;
       else process.env.NUNTIA_HOME = prevNuntiaHomeForSpawn;
+      fs.rmSync(spawnWsDir, { recursive: true, force: true });
       env.cleanup();
     }
   });
@@ -2554,7 +2559,8 @@ describe("Claude Code first-class host integration", () => {
     const env = createTempEnv();
     const claudeCfg = path.join(env.dir, "claude-cfg");
     const sessionsDir = path.join(claudeCfg, "sessions");
-    const workDir = path.join(env.dir, "proj-ws");
+    // 工作目录放在 NUNTIA_HOME 之外（NUNTIA_HOME 及其子目录在 spawn 拒绝清单里）
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-test-claude-ws-"));
     fs.mkdirSync(sessionsDir, { recursive: true });
     fs.mkdirSync(workDir, { recursive: true });
 
@@ -2614,7 +2620,7 @@ process.exit(0);
     process.env.ELECTRON_RUN_AS_NODE = "1";
     process.env.CLAUDECODE = "1";
     // spawn 的工作目录要在允许的根目录下
-    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { allow_elevated_permission_modes: true, workspace_roots: [workDir] } }));
+    fs.writeFileSync(path.join(env.dir, "config.json"), JSON.stringify({ spawn: { allow_elevated_permission_modes: true, workspace_roots: [workDir] }, delivery: { allow_headless_resume: true } }));
 
     const liveSid = "66666666-6666-4666-8666-666666666666";
     const exitedSid = "77777777-7777-4777-8777-777777777777";
@@ -2740,6 +2746,7 @@ process.exit(0);
       if (prevClaudeCode === undefined) delete process.env.CLAUDECODE;
       else process.env.CLAUDECODE = prevClaudeCode;
       relay.close();
+      fs.rmSync(workDir, { recursive: true, force: true });
       env.cleanup();
     }
   });

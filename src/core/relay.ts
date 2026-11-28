@@ -20,17 +20,18 @@ import {
   parseCanonicalPeerId,
 } from "./db.js";
 import { isDispatcherAlive } from "./dispatcher.js";
-import { assertSpawnWorkspaceAllowed, getNuntiaConfigPath, loadNuntiaConfig } from "./config.js";
+import {
+  assertSpawnWorkspaceAllowed,
+  assertSpawnWorkspaceNotProtected,
+  getNuntiaConfigPath,
+  loadNuntiaConfig,
+} from "./config.js";
 import { getNuntiaHome } from "./paths.js";
+import { appendAuditLine } from "./audit.js";
 
 /** 会放宽 Claude 会话权限的模式，spawn 时要记审计日志。 */
 const ELEVATED_PERMISSION_MODES = new Set<string>(["bypassPermissions", "auto"]);
 
-/**
- * 审计日志：<NUNTIA_HOME>/logs/spawn-audit.log，只追加，每行一个 JSON 对象。
- * 用 JSON 是为了让字段里的换行、分隔符都被转义，没法伪造出额外的日志行。
- * 返回是否写成功：提权模式下写不进日志就不放行。
- */
 function appendSpawnAudit(entry: {
   from: string;
   from_peer_id: string;
@@ -39,15 +40,7 @@ function appendSpawnAudit(entry: {
   permission_mode: string;
   spawn_id: string;
 }): boolean {
-  try {
-    const dir = path.join(getNuntiaHome(), "logs");
-    fs.mkdirSync(dir, { recursive: true });
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
-    fs.appendFileSync(path.join(dir, "spawn-audit.log"), line, "utf8");
-    return true;
-  } catch {
-    return false;
-  }
+  return appendAuditLine(entry);
 }
 import {
   isReasoningEffort,
@@ -58,6 +51,7 @@ import {
   type ClaudePermissionMode,
   type DeliveryMode,
   type DispatchResult,
+  type Thread,
   type Message,
   type Peer,
   type ProjectRecord,
@@ -69,6 +63,8 @@ import {
   type SpawnResult,
   type UpsertPeerInput,
   type PushResult,
+  HEADLESS_DEFERRED_PREFIX,
+  HEADLESS_DEFERRED_REASON,
 } from "./types.js";
 
 export interface RelayOptions {
@@ -444,6 +440,21 @@ export class NuntiaRelay {
       };
     }
 
+    if (pushRes.deferred) {
+      // 适配器主动没推（比如 allow_headless_resume 关闭）：不算失败，退回 queued 等 hook 取走
+      const reason = pushRes.error ?? `${HEADLESS_DEFERRED_PREFIX}${HEADLESS_DEFERRED_REASON}`;
+      const deferred = this.store.deferClaimedMessage(message.msg_id, pushRes.channel, reason);
+      return {
+        message: deferred,
+        from_peer: sender,
+        to_peer: toPeer,
+        push_attempted: false,
+        push_succeeded: false,
+        delivery_channel: "mailbox",
+        warning: reason.startsWith(HEADLESS_DEFERRED_PREFIX) ? reason.slice(HEADLESS_DEFERRED_PREFIX.length) : reason,
+      };
+    }
+
     const failed = this.store.markMessageFailed(
       message.msg_id,
       pushRes.channel,
@@ -472,7 +483,10 @@ export class NuntiaRelay {
     // 先把崩溃进程遗留的过期 delivering 回收成 queued，下面的 pending 才看得到
     this.store.reclaimStaleDelivering(DELIVERY_LEASE_MS);
     const deadline = options?.maxMs !== undefined ? Date.now() + options.maxMs : null;
-    const pending = this.store.getPendingWakeMessages(agentKind, 20);
+    // 因 allow_headless_resume 关闭而推迟的消息：开关还关着就不再取出来推（也不占 LIMIT 的名额）
+    const pending = this.store.getPendingWakeMessages(agentKind, 20, {
+      excludeHeadlessDeferred: !loadNuntiaConfig().delivery.allow_headless_resume,
+    });
     const results: DispatchResult[] = [];
     for (const msg of pending) {
       // 总时长上限：超时就停，剩下的留给 sidecar dispatcher
@@ -497,7 +511,12 @@ export class NuntiaRelay {
       throw new Error(`Original message "${input.msg_id}" not found.`);
     }
 
+    // 先认人、再校验是不是原消息的收件人，最后才改状态。
+    // 越权时的报错和"消息不存在"完全一样，不泄露这条消息是否存在。
     const fromPeer = this.resolveSenderPeer(input.from_peer_id);
+    if (original.to_peer_id !== fromPeer.peer_id) {
+      throw new Error(`Original message "${input.msg_id}" not found.`);
+    }
     const subject =
       input.subject?.trim() ||
       (original.subject.startsWith("Re: ")
@@ -634,13 +653,89 @@ export class NuntiaRelay {
     };
   }
 
-  ack(msgId: string, note?: string): Message {
+  /**
+   * 确认一条消息。options.skipCheck 仅给本机 CLI 用（管理员入口，不校验调用方）；
+   * MCP 必须传 callerSessionId，且只有收件人能 ack。越权的报错和"消息不存在"一样。
+   */
+  ack(
+    msgId: string,
+    note?: string,
+    options?: {
+      callerSessionId?: string;
+      defaultAgent?: AgentKind;
+      skipCheck?: boolean;
+    },
+  ): Message {
     const existing = this.store.getMessageById(msgId);
     if (!existing) {
       throw new Error(`Message "${msgId}" not found.`);
     }
+    if (!options?.skipCheck) {
+      const caller = this.resolveCaller(options?.callerSessionId, options?.defaultAgent);
+      if (existing.to_peer_id !== caller.peer_id) {
+        throw new Error(`Message "${msgId}" not found.`);
+      }
+    }
     // Silent ACK: updates local DB only, NEVER wakes sender!
     return this.store.markMessageAcked(msgId, note);
+  }
+
+  /** 读一条消息：只有发件人或收件人能读（skipCheck 仅给本机 CLI）。越权和不存在报同一个错。 */
+  getMessageForCaller(
+    msgId: string,
+    options?: {
+      callerSessionId?: string;
+      defaultAgent?: AgentKind;
+      skipCheck?: boolean;
+    },
+  ): Message {
+    const msg = this.store.getMessageById(msgId);
+    if (!msg) {
+      throw new Error(`Message "${msgId}" not found.`);
+    }
+    if (!options?.skipCheck) {
+      const caller = this.resolveCaller(options?.callerSessionId, options?.defaultAgent);
+      if (msg.from_peer_id !== caller.peer_id && msg.to_peer_id !== caller.peer_id) {
+        throw new Error(`Message "${msgId}" not found.`);
+      }
+    }
+    return msg;
+  }
+
+  /**
+   * 读线程：只返回调用方作为发件人或收件人的消息（广播线程里看不到别人之间的往来）；
+   * 一条都没有就当作线程不存在。skipCheck 仅给本机 CLI。
+   */
+  getThreadForCaller(
+    threadId: string,
+    options?: {
+      callerSessionId?: string;
+      defaultAgent?: AgentKind;
+      skipCheck?: boolean;
+    },
+  ): { thread: Thread; messages: Message[] } {
+    const thread = this.store.getThreadMeta(threadId);
+    if (!thread) {
+      throw new Error(`Thread "${threadId}" not found.`);
+    }
+    let messages = this.store.getThreadMessages(threadId);
+    if (!options?.skipCheck) {
+      const caller = this.resolveCaller(options?.callerSessionId, options?.defaultAgent);
+      messages = messages.filter(
+        (m) => m.from_peer_id === caller.peer_id || m.to_peer_id === caller.peer_id,
+      );
+      if (messages.length === 0) {
+        throw new Error(`Thread "${threadId}" not found.`);
+      }
+    }
+    return { thread, messages };
+  }
+
+  private resolveCaller(callerSessionId?: string, defaultAgent?: AgentKind): Peer {
+    if (!callerSessionId?.trim()) {
+      throw new Error("session_id is required.");
+    }
+    return this.resolveSenderPeer(callerSessionId, defaultAgent);
   }
 
   whoami(sessionOrPeerId: string, defaultAgent: AgentKind = "antigravity"): {
@@ -1143,6 +1238,13 @@ export class NuntiaRelay {
       } catch (err) {
         return err instanceof Error ? err.message : String(err);
       }
+    } else if (req.workspace_path) {
+      // Antigravity / T3 Code：只查无条件拒绝清单
+      try {
+        assertSpawnWorkspaceNotProtected(req.workspace_path);
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
     }
     return null;
   }
@@ -1311,6 +1413,9 @@ export class NuntiaRelay {
       const envPid = process.env.ANTIGRAVITY_PROJECT_ID?.trim() || "";
       const fallbackPid = metaPid || envPid;
       if (fallbackPid) {
+        // peer 自报的目录同样不能是受保护的目录
+        const reportedWs = fromPeer.workspace_path ?? fromPeer.cwd;
+        if (reportedWs) assertSpawnWorkspaceNotProtected(reportedWs);
         proj = this.store.upsertProject({
           project_name: fromPeer.project_name,
           agent_kind: agentKind,
@@ -1372,6 +1477,12 @@ export class NuntiaRelay {
     // Claude / Codex 最终用的目录不管从哪个分支来，都要在允许范围内（已知项目取本次调用开始时的快照）
     if (agentKind === "claude" || agentKind === "codex") {
       assertSpawnWorkspaceAllowed(proj.workspace_path ?? proj.native_project_id, knownDirsAtStart);
+    } else {
+      // Antigravity / T3 Code：只加无条件拒绝清单，不加已知项目和 roots 的限制。
+      // native_project_id 不是路径（UUID 等），只查带路径的 workspace_path。
+      const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
+      if (explicitWs) assertSpawnWorkspaceNotProtected(explicitWs);
+      if (proj.workspace_path) assertSpawnWorkspaceNotProtected(proj.workspace_path);
     }
 
     const subject =

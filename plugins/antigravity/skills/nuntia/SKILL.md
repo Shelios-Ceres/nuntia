@@ -32,12 +32,12 @@ Nuntia delivers lossless, attributed messages across conversations and wakes up 
    - Nuntia starts the new conversation in the target host/project, pre-registers its alias/role/tags, delivers the lossless task message (`msg_id`), and returns the new `peer_id` & `qualified_alias`.
 
 4. **Receive & process a `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` message**:
-   - If the push message directs you to fetch the full body (or was truncated), call `nuntia_get_message(msg_id="...")` to read the 100% verbatim text and verify `integrity_ok: true`.
+   - If the push message directs you to fetch the full body (or was truncated), call `nuntia_get_message(session_id="<your Conversation ID>", msg_id="...")` to read the 100% verbatim text and verify `integrity_ok: true`.
    - Perform the requested work accurately.
    - Close out cleanly:
-     - If `requires_reply === false`: call `nuntia_ack(msg_id="...", note="<short completion status>")`. Do **not** wake the sender.
+     - If `requires_reply === false`: call `nuntia_ack(session_id="<your Conversation ID>", msg_id="...", note="<short completion status>")`. Do **not** wake the sender.
      - If `requires_reply === true`: call `nuntia_reply(session_id="<your Conversation ID>", msg_id="...", body="<verbatim result>")` once.
 
 5. **Audit & inspection**:
    - Use `nuntia_read_inbox(session_id="...")` to check unread or historical incoming messages.
-   - Use `nuntia_get_thread(thread_id="...")` to inspect the full chronological trail, SHA-256 integrity, and delivery/ACK timestamps.
+   - Use `nuntia_get_thread(session_id="<your Conversation ID>", thread_id="...")` to inspect the full chronological trail, SHA-256 integrity, and delivery/ACK timestamps.

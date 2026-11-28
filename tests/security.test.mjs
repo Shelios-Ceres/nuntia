@@ -42,6 +42,12 @@ before(() => {
   process.env.NUNTIA_HOME = isolatedHome;
   process.env.NUNTIA_DB_PATH = path.join(isolatedHome, "nuntia.db");
   delete process.env.T3CODE_HOME;
+  // 这些测试要真的走到“恢复已退出会话”的命令行校验和执行，临时目录里的配置打开 delivery.allow_headless_resume
+  fs.writeFileSync(
+    path.join(isolatedHome, "config.json"),
+    JSON.stringify({ delivery: { allow_headless_resume: true } }),
+    "utf8",
+  );
 });
 
 after(() => {

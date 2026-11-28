@@ -7,6 +7,8 @@ import {
   formatFullEnvelope,
   formatSpawnPromptFull,
 } from "../core/envelope.js";
+import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
+import { loadNuntiaConfig } from "../core/config.js";
 import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
 import {
   CLAUDE_EFFORTS,
@@ -916,11 +918,31 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
 
+    // 恢复已退出的会话 = 无人值守运行：默认关。关闭时不启动进程，消息留在 queued 等 hook 取走。
+    if (!loadNuntiaConfig().delivery.allow_headless_resume) {
+      return headlessResumeDeferred("claude:print-resume");
+    }
+
     const envelope = formatFullEnvelope(message, fromPeer, peer);
     const args = buildClaudeResumeArgs({
       sessionId: peer.native_id,
       permissionMode: this.defaultPermissionMode,
     });
+
+    // 每次恢复前先写审计；写不进去就不恢复，按入队处理
+    if (
+      !appendHeadlessResumeAudit({
+        from: fromPeer?.qualified_alias ?? message.from_peer_id,
+        from_peer_id: message.from_peer_id,
+        to_peer_id: peer.peer_id,
+        agent_kind: "claude",
+        workspace: workDir,
+        permission_mode: this.defaultPermissionMode,
+        msg_id: message.msg_id,
+      })
+    ) {
+      return headlessResumeDeferred("claude:print-resume", "无法写入审计日志，未恢复运行；消息保持 queued 等 hook 取走。");
+    }
 
     const res = await launchDetachedClaudePrint({
       claudeBin: bin.command,

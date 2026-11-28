@@ -17,12 +17,16 @@ import {
 
 function createTempEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-spawn-policy-"));
+  // spawn 用的工作目录要放在 NUNTIA_HOME（dir）之外：NUNTIA_HOME 及其子目录、上级目录都在拒绝清单里
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-spawn-ws-"));
   return {
     dir,
+    ws,
     dbPath: path.join(dir, "nuntia.db"),
     blobsDir: path.join(dir, "blobs"),
     cleanup() {
       fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(ws, { recursive: true, force: true });
     },
   };
 }
@@ -76,10 +80,12 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
       // 没有配置文件：提权开关默认关
       assert.deepEqual(loadNuntiaConfig(), {
         spawn: { allow_elevated_permission_modes: false, workspace_roots: [] },
+        delivery: { allow_headless_resume: false },
       });
       writeConfig(env, { allow_elevated_permission_modes: false, workspace_roots: ["D:\\", "E:\\", 3, ""] });
       assert.deepEqual(loadNuntiaConfig(), {
         spawn: { allow_elevated_permission_modes: false, workspace_roots: ["D:\\", "E:\\"] },
+        delivery: { allow_headless_resume: false },
       });
       // 配置文件只写了 workspace_roots：开关仍是默认的“关”
       writeConfig(env, { workspace_roots: ["D:\\"] });
@@ -102,14 +108,14 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     const noCfg = setup(null);
     try {
       assert.equal(fs.existsSync(path.join(env.dir, "config.json")), false);
-      noCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.dir, workspace_path: env.dir });
+      noCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.ws, workspace_path: env.ws });
       for (const mode of ["bypassPermissions", "auto"]) {
         await assert.rejects(
-          noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, permission_mode: mode, prompt: "x" }),
+          noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.ws, permission_mode: mode, prompt: "x" }),
           /disabled by spawn\.allow_elevated_permission_modes/,
         );
       }
-      const plain = await noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, prompt: "plain" });
+      const plain = await noCfg.relay.spawn({ from_peer_id: noCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.ws, prompt: "plain" });
       assert.equal(plain.succeeded, true);
     } finally {
       noCfg.store.close();
@@ -120,16 +126,16 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
     const withCfg = setup(MACHINE_CONFIG);
     try {
       const cfg = loadNuntiaConfig();
-      assert.deepEqual(cfg, { spawn: MACHINE_CONFIG });
+      assert.deepEqual(cfg, { spawn: MACHINE_CONFIG, delivery: { allow_headless_resume: false } });
       if (process.platform === "win32") {
         assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("D:\\work\\Nuntia", [], cfg));
         assert.doesNotThrow(() => assertSpawnWorkspaceAllowed("E:\\SampleProj", [], cfg));
         assert.throws(() => assertSpawnWorkspaceAllowed("C:\\Windows", [], cfg), /outside the allowed locations/);
       }
       // 临时目录在 C 盘，借一个已知项目来放行，只验证提权模式本身
-      withCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.dir, workspace_path: env.dir });
+      withCfg.store.upsertProject({ project_name: "Proj", agent_kind: "claude", native_project_id: env.ws, workspace_path: env.ws });
       for (const mode of ["bypassPermissions", "auto"]) {
-        const r = await withCfg.relay.spawn({ from_peer_id: withCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.dir, permission_mode: mode, prompt: mode });
+        const r = await withCfg.relay.spawn({ from_peer_id: withCfg.lead.peer_id, agent_kind: "claude", workspace_path: env.ws, permission_mode: mode, prompt: mode });
         assert.equal(r.succeeded, true);
       }
       assert.deepEqual(withCfg.calls.map((c) => c.permission_mode), ["bypassPermissions", "auto"]);
@@ -144,10 +150,10 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("checks path containment case-insensitively, without sibling-prefix or junction escapes", () => {
     env = createTempEnv();
     try {
-      const root = path.join(env.dir, "root");
+      const root = path.join(env.ws, "root");
       const inside = path.join(root, "a", "b");
-      const sibling = path.join(env.dir, "root2");
-      const outside = path.join(env.dir, "outside");
+      const sibling = path.join(env.ws, "root2");
+      const outside = path.join(env.ws, "outside");
       for (const d of [inside, sibling, outside]) fs.mkdirSync(d, { recursive: true });
       assert.equal(isPathWithin(inside, root), true);
       assert.equal(isPathWithin(root, root), true);
@@ -170,7 +176,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("rejects spawning into a directory outside the roots before creating a message or registering it as a project", async () => {
     const { store, relay, calls, lead } = setup({ workspace_roots: [] });
     try {
-      const target = path.join(env.dir, "not-allowed");
+      const target = path.join(env.ws, "not-allowed");
       fs.mkdirSync(target);
       const msgsBefore = store.db.prepare("SELECT COUNT(*) AS c FROM messages").get().c;
       for (const viaProject of [false, true]) {
@@ -196,15 +202,15 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("allows directories under a configured root and under already-known projects", async () => {
     const { store, relay, calls, lead } = setup(null);
     try {
-      const root = path.join(env.dir, "work");
+      const root = path.join(env.ws, "work");
       const underRoot = path.join(root, "projA");
-      const known = path.join(env.dir, "known-proj");
+      const known = path.join(env.ws, "known-proj");
       fs.mkdirSync(underRoot, { recursive: true });
       fs.mkdirSync(path.join(known, "sub"), { recursive: true });
       writeConfig(env, { workspace_roots: [root] });
       store.upsertProject({ project_name: "Known", agent_kind: "codex", native_project_id: known, workspace_path: known });
       // antigravity 项目的目录可能来自 peer 自报，不算已知项目
-      const agyOnly = path.join(env.dir, "agy-only");
+      const agyOnly = path.join(env.ws, "agy-only");
       fs.mkdirSync(agyOnly);
       store.upsertProject({ project_name: "AgyOnly", agent_kind: "antigravity", native_project_id: "agy-uuid", workspace_path: agyOnly });
       await assert.rejects(
@@ -227,7 +233,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("allows bypassPermissions/auto when the local config turns them on, and writes one audit line per use", async () => {
     const { store, relay, calls, lead } = setup(null);
     try {
-      const ws = path.join(env.dir, "ws");
+      const ws = path.join(env.ws, "ws");
       fs.mkdirSync(ws);
       writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       for (const mode of ["bypassPermissions", "auto", "acceptEdits"]) {
@@ -257,7 +263,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("refuses bypassPermissions/auto when the switch is turned off, without leaving a message behind", async () => {
     const { store, relay, calls, lead } = setup(null);
     try {
-      const ws = path.join(env.dir, "ws");
+      const ws = path.join(env.ws, "ws");
       fs.mkdirSync(ws);
       writeConfig(env, { allow_elevated_permission_modes: false, workspace_roots: [ws] });
       const msgsBefore = store.db.prepare("SELECT COUNT(*) AS c FROM messages").get().c;
@@ -285,7 +291,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("does not let a self-reported workspace_path bypass the roots (register, then spawn without a path)", async () => {
     const { store, relay, calls } = setup({ allow_elevated_permission_modes: true, workspace_roots: [] });
     try {
-      const outside = path.join(env.dir, "self-reported");
+      const outside = path.join(env.ws, "self-reported");
       fs.mkdirSync(outside);
       const sneaky = relay.registerPeer({
         agent_kind: "claude",
@@ -314,7 +320,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("keeps forged lines out of the audit log", async () => {
     const { store, relay } = setup(null);
     try {
-      const ws = path.join(env.dir, "ws");
+      const ws = path.join(env.ws, "ws");
       fs.mkdirSync(ws);
       writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       // 会话 id 里不能有控制字符（换行等）
@@ -336,7 +342,7 @@ describe("spawn policy: permission-mode switch, audit log, workspace roots", () 
   it("re-checks queued spawn requests at execution time, and refuses elevated spawns when the audit log cannot be written", async () => {
     const { store, relay, calls, lead } = setup(null);
     try {
-      const ws = path.join(env.dir, "ws");
+      const ws = path.join(env.ws, "ws");
       fs.mkdirSync(ws);
       writeConfig(env, { allow_elevated_permission_modes: true, workspace_roots: [ws] });
       // 没有 claude adapter 的进程只会把请求排进队列

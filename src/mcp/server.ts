@@ -267,6 +267,8 @@ async function main() {
           tags,
           workspace_path,
           status: "active",
+          // 记下 topic 是显式设置的：nuntia_list_peers 只返回显式设置的 topic，从用户输入推出来的不返回
+          metadata: topic?.trim() ? { topicSource: "explicit" } : undefined,
         });
         return textResult({ ok: true, peer });
       } catch (err) {
@@ -277,7 +279,7 @@ async function main() {
 
   server.tool(
     "nuntia_list_peers",
-    "List registered conversations/sessions across agents with project_name, qualified_alias (@<agent>:<project>/<alias>, e.g. @claude:my-app/reviewer), topic (first prompt), workspace_path, status, and last activity.",
+    "List registered conversations/sessions across agents with project_name, qualified_alias (@<agent>:<project>/<alias>, e.g. @claude:my-app/reviewer), topic (only if explicitly set via nuntia_register), workspace_path, status, and last activity.",
     {
       agent_kind: AgentKindSchema.optional().describe("Filter by agent kind."),
       project: z
@@ -311,6 +313,7 @@ async function main() {
           workspace_contains,
           query,
           limit,
+          public_fields_only: true,
         });
         const projects = relay.store.listProjects(agent_kind as AgentKind | undefined);
         return textResult({
@@ -326,14 +329,14 @@ async function main() {
             project_name: p.project_name,
             alias: p.alias,
             qualified_alias: p.qualified_alias,
-            topic: p.topic,
+            // 只返回 nuntia_register 显式设置的 topic；从用户输入推出来的 topic 不暴露给别的会话
+            topic: p.metadata.topicSource === "explicit" ? p.topic : null,
             role: p.role,
             summary: p.summary,
             workspace_path: p.workspace_path,
             model: p.model,
             status: p.status,
             last_seen_at: p.last_seen_at,
-            last_user_input: p.last_user_input,
             unread_count: relay.store.countUnread(p.peer_id),
           })),
           spawnable_projects: projects.map((pr) => ({
@@ -842,16 +845,20 @@ async function main() {
 
   server.tool(
     "nuntia_get_message",
-    "Fetch a single message by msg_id with 100% lossless verbatim body, attachments, SHA-256 verification, and delivery audit logs.",
+    "Fetch a single message by msg_id (caller must pass session_id and be its sender or recipient) with 100% lossless verbatim body, attachments, SHA-256 verification, and delivery audit logs.",
     {
+      session_id: z
+        .string()
+        .optional()
+        .describe("Your current conversation/thread ID (UUID) or peer_id. Required: only the sender or recipient of a message may access it."),
       msg_id: z.string().describe("Message ID (msg_...)."),
     },
-    async ({ msg_id }) => {
+    async ({ session_id, msg_id }) => {
       try {
-        const msg = relay.store.getMessageById(msg_id);
-        if (!msg) {
-          throw new Error(`Message "${msg_id}" not found.`);
-        }
+        const msg = relay.getMessageForCaller(msg_id, {
+          callerSessionId: resolveCallerSessionId(session_id),
+          defaultAgent,
+        });
         return textResult({
           message: msg,
           from_peer: relay.store.getPeerById(msg.from_peer_id),
@@ -869,15 +876,22 @@ async function main() {
     "nuntia_ack",
     "Silently acknowledge receipt/completion of a message. Updates local status to 'acked' WITHOUT waking the sender.",
     {
+      session_id: z
+        .string()
+        .optional()
+        .describe("Your current conversation/thread ID (UUID) or peer_id. Required: only the recipient may acknowledge."),
       msg_id: z.string().describe("Message ID (msg_...) to acknowledge."),
       note: z
         .string()
         .optional()
         .describe("Optional short status note recorded in the audit log (e.g. 'applied fix')."),
     },
-    async ({ msg_id, note }) => {
+    async ({ session_id, msg_id, note }) => {
       try {
-        const updated = relay.ack(msg_id, note);
+        const updated = relay.ack(msg_id, note, {
+          callerSessionId: resolveCallerSessionId(session_id),
+          defaultAgent,
+        });
         return textResult({
           ok: true,
           msg_id: updated.msg_id,
@@ -895,15 +909,18 @@ async function main() {
     "nuntia_get_thread",
     "Inspect an entire message thread (all messages in chronological order with verbatim bodies and delivery/ACK states).",
     {
+      session_id: z
+        .string()
+        .optional()
+        .describe("Your current conversation/thread ID (UUID) or peer_id. Required: you only see the messages in the thread that you sent or received."),
       thread_id: threadIdSchema.describe("Thread ID (thr_...)."),
     },
-    async ({ thread_id }) => {
+    async ({ session_id, thread_id }) => {
       try {
-        const thread = relay.store.getThreadMeta(thread_id);
-        if (!thread) {
-          throw new Error(`Thread "${thread_id}" not found.`);
-        }
-        const messages = relay.store.getThreadMessages(thread_id);
+        const { thread, messages } = relay.getThreadForCaller(thread_id, {
+          callerSessionId: resolveCallerSessionId(session_id),
+          defaultAgent,
+        });
         return textResult({
           thread,
           messages: messages.map((m) => ({

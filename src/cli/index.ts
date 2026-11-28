@@ -735,6 +735,7 @@ async function main(): Promise<void> {
       const updated = relay.ack(
         msgId,
         typeof flags.note === "string" ? flags.note : undefined,
+        { skipCheck: true }, // CLI 是本机管理员入口，不校验调用方
       );
       console.log(JSON.stringify({ ok: true, message: updated }, null, 2));
       return;

@@ -32,6 +32,6 @@ Nuntia connects your Claude Code CLI and Claude Desktop Code sessions with Antig
    - Spawn **T3 Code**: `nuntia_spawn(session_id="...", agent_kind="t3code", project="my-app", provider="claude", model="...", prompt="...")`.
 
 4. **Receive & close out cleanly**:
-   - If a pushed `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` notice directs you to fetch the full payload, call `nuntia_get_message(msg_id="...")` first.
-   - If `requires_reply` is `false`: complete the work and call silent `nuntia_ack(msg_id="...", note="...")`. Never send courtesy chatter ("收到/好的/谢谢").
+   - If a pushed `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` notice directs you to fetch the full payload, call `nuntia_get_message(session_id="<your session id>", msg_id="...")` first.
+   - If `requires_reply` is `false`: complete the work and call silent `nuntia_ack(session_id="<your session id>", msg_id="...", note="...")`. Never send courtesy chatter ("收到/好的/谢谢").
    - If `requires_reply` is `true`: call `nuntia_reply(session_id="...", msg_id="...", body="...")` **once** with the deliverable.

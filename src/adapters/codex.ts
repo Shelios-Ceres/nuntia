@@ -9,6 +9,8 @@ import {
   formatFullEnvelope,
   formatSpawnPromptFull,
 } from "../core/envelope.js";
+import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
+import { loadNuntiaConfig } from "../core/config.js";
 import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
 import { assertSafeId, assertSafeModel, sanitizeLogSegment } from "../core/validate.js";
 import {
@@ -467,6 +469,8 @@ export class CodexAdapter implements AgentAdapter {
       };
     }
 
+    // 恢复已退出的线程（codex exec resume）= 无人值守运行：默认关，每次调用重新读
+    const allowHeadlessResume = loadNuntiaConfig().delivery.allow_headless_resume;
     const content = formatFullEnvelope(message, fromPeer, peer);
     const hostCodexHome = resolveCodexHome(this.overrideHome);
     const childEnv = buildCleanChildEnv({
@@ -512,6 +516,9 @@ export class CodexAdapter implements AgentAdapter {
       }
       // Thread is currently unloaded/sleeping on disk -> wake via `codex exec resume`,
       // which automatically drains the queued item without duplicating the full payload!
+      if (!allowHeadlessResume) {
+        return headlessResumeDeferred("codex:queue");
+      }
     } catch (err) {
       const e = err as { message?: string; stderr?: string; stdout?: string };
       queueError = [e.stderr, e.stdout, e.message]
@@ -521,7 +528,27 @@ export class CodexAdapter implements AgentAdapter {
         .slice(0, 400);
     }
 
+    // 开关关闭：线程不在运行（codex queue 没被消费），不恢复它，消息留在 queued 等 hook 取走
+    if (!allowHeadlessResume) {
+      return headlessResumeDeferred("codex:queue");
+    }
+
     // Tier 2: Wake unloaded/sleeping Codex thread via detached `codex exec resume`
+    // 每次恢复前先写审计；写不进去就不恢复，按入队处理
+    const resumeWorkspace = cleanWindowsExtendedPath(peer.workspace_path) || cleanWindowsExtendedPath(peer.cwd) || null;
+    if (
+      !appendHeadlessResumeAudit({
+        from: fromPeer?.qualified_alias ?? message.from_peer_id,
+        from_peer_id: message.from_peer_id,
+        to_peer_id: peer.peer_id,
+        agent_kind: "codex",
+        workspace: resumeWorkspace,
+        permission_mode: "codex-config",
+        msg_id: message.msg_id,
+      })
+    ) {
+      return headlessResumeDeferred("codex:queue", "无法写入审计日志，未恢复运行；消息保持 queued 等 hook 取走。");
+    }
     const resumePrompt = queueItemId
       ? `You were woken by Nuntia to handle the queued relay message (msg_id=${message.msg_id}). Read and process the queued [NUNTIA RELAY] message now (or call nuntia_get_message(msg_id="${message.msg_id}") for the verbatim body).`
       : content;

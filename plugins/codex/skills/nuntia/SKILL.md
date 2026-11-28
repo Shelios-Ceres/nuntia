@@ -31,6 +31,6 @@ Nuntia connects your Codex threads with other Codex threads and Antigravity conv
    - Spawn a new **T3 Code** thread in any T3 Code project: `nuntia_spawn(session_id="...", agent_kind="t3code", project="Plugin", provider="codex", model="gpt-6.2-astra", prompt="...")`.
 
 4. **Receive & close out cleanly**:
-   - If a pushed `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` notice directs you to fetch the full payload, call `nuntia_get_message(msg_id="...")` first.
-   - If `requires_reply` is `false`: complete the work and call silent `nuntia_ack(msg_id="...", note="...")`. Never send courtesy chatter ("收到/好的/谢谢").
+   - If a pushed `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` notice directs you to fetch the full payload, call `nuntia_get_message(session_id="<your thread id>", msg_id="...")` first.
+   - If `requires_reply` is `false`: complete the work and call silent `nuntia_ack(session_id="<your thread id>", msg_id="...", note="...")`. Never send courtesy chatter ("收到/好的/谢谢").
    - If `requires_reply` is `true`: call `nuntia_reply(session_id="...", msg_id="...", body="...")` **once** with the deliverable.

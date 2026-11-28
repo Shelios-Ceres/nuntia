@@ -9,6 +9,7 @@ import { formatQualifiedAlias, parseAgentAddress } from "./address.js";
 import {
   AGENT_KINDS,
   CLAUDE_PERMISSION_MODES,
+  HEADLESS_DEFERRED_PREFIX,
   isAgentKind,
   isClaudePermissionMode,
   isReasoningEffort,
@@ -73,6 +74,19 @@ function sanitizeSegment(raw: string, fallback = "session"): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
   return cleaned || fallback;
+}
+
+/** 比较工作目录用：统一斜杠、去掉末尾斜杠、转小写（和 resolveProject 的路径匹配一致）。 */
+function normalizeWorkspaceForCompare(p: string): string {
+  return p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function pathStillExists(p: string): boolean {
+  try {
+    return fs.existsSync(p);
+  } catch {
+    return false;
+  }
 }
 
 export function deriveProjectName(
@@ -1118,6 +1132,8 @@ export class NuntiaStore {
     query?: string;
     limit?: number;
     include_hosted?: boolean;
+    /** query 只搜项目、别名、role、summary、peer_id，不搜可能含用户输入的 topic、last_user_input */
+    public_fields_only?: boolean;
   }): Peer[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
@@ -1139,11 +1155,20 @@ export class NuntiaStore {
       params.push(q, q);
     }
     if (filter?.query) {
-      clauses.push(
-        `(project_lower LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' OR LOWER(COALESCE(topic, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(role, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(summary, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(last_user_input, '')) LIKE ? ESCAPE '\\' OR LOWER(peer_id) LIKE ? ESCAPE '\\')`,
-      );
       const q = `%${escapeLike(filter.query.toLowerCase())}%`;
-      params.push(q, q, q, q, q, q, q);
+      if (filter.public_fields_only) {
+        // MCP 调用方：topic 和 last_user_input 可能来自别的会话的用户输入，不参与搜索，
+        // 否则能靠“搜得到/搜不到”逐字猜出别人输入的内容（M5）
+        clauses.push(
+          `(project_lower LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' OR LOWER(COALESCE(role, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(summary, '')) LIKE ? ESCAPE '\\' OR LOWER(peer_id) LIKE ? ESCAPE '\\')`,
+        );
+        params.push(q, q, q, q, q);
+      } else {
+        clauses.push(
+          `(project_lower LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' OR LOWER(COALESCE(topic, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(role, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(summary, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(last_user_input, '')) LIKE ? ESCAPE '\\' OR LOWER(peer_id) LIKE ? ESCAPE '\\')`,
+        );
+        params.push(q, q, q, q, q, q, q);
+      }
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
@@ -1346,12 +1371,21 @@ export class NuntiaStore {
     return rows.map((r) => this.rowToMessage(r));
   }
 
-  getPendingWakeMessages(agentKind?: AgentKind, limit = 20): Message[] {
+  getPendingWakeMessages(
+    agentKind?: AgentKind,
+    limit = 20,
+    options?: { excludeHeadlessDeferred?: boolean },
+  ): Message[] {
     const clauses = [
       `m.status = 'queued'`,
       `m.delivery_mode IN ('wake', 'interrupt')`,
     ];
     const params: (string | number)[] = [];
+    if (options?.excludeHeadlessDeferred) {
+      // 因 allow_headless_resume 关闭而推迟的消息：等 hook 取走，不再推送
+      clauses.push(`(m.last_error IS NULL OR m.last_error NOT LIKE ?)`);
+      params.push(`${HEADLESS_DEFERRED_PREFIX}%`);
+    }
     if (agentKind) {
       clauses.push(`p.agent_kind = ?`);
       params.push(agentKind);
@@ -1487,6 +1521,23 @@ export class NuntiaStore {
     return this.getMessageById(msgId)!;
   }
 
+  /**
+   * 适配器主动没推（不算失败）：把 delivering 退回 queued，认领那次不计入投递次数，
+   * last_error 写上推迟原因。只动 delivering，其它状态不变。
+   */
+  deferClaimedMessage(msgId: string, channel: string, reason: string): Message {
+    const res = this.db
+      .prepare(
+        `UPDATE messages
+         SET status = 'queued', claimed_at = NULL, last_error = ?,
+             delivery_attempts = MAX(delivery_attempts - 1, 0)
+         WHERE msg_id = ? AND status = 'delivering'`,
+      )
+      .run(reason, msgId);
+    if (Number(res.changes) === 1) this.appendDeliveryLog(msgId, channel, "queued", reason);
+    return this.getMessageById(msgId)!;
+  }
+
   markMessageAcked(msgId: string, note?: string): Message {
     const now = nowIso();
     this.db
@@ -1579,6 +1630,33 @@ export class NuntiaStore {
       params.project_name,
     );
     const now = nowIso();
+
+    // 已有项目的目录不能被别的会话改指向。
+    // 任何会话都能用 nuntia_register(project_name=...) 把自己登记到已有项目名下，hook 随后会拿它自己的 cwd
+    // 调用本函数；如果直接覆盖，`nuntia_spawn(project=...)` 就会在攻击者的目录里启动。
+    // 所以已有项目的 workspace_path 只在两种情况下更新：
+    //   1. 原路径已经不存在（项目被搬走了）；
+    //   2. 新旧路径规范化后相同（只是大小写或斜杠不同）。
+    // 其他情况整行保持不变（包括 native_project_id，Claude/Codex 的它就是目录）；
+    // 那个会话的 peer 仍然以它自报的项目名登记，只是项目表不跟着变。
+    // 原路径为空，或这次没带路径（Antigravity 只更新 projectId）时，沿用原来的更新方式。
+    const existing = this.db
+      .prepare(
+        `SELECT workspace_path FROM projects WHERE agent_kind = ? AND project_lower = ?`,
+      )
+      .get(agentKind, projName.toLowerCase()) as
+      | { workspace_path: string | null }
+      | undefined;
+    if (existing && existing.workspace_path && params.workspace_path) {
+      const oldPath = existing.workspace_path;
+      const samePath =
+        normalizeWorkspaceForCompare(oldPath) ===
+        normalizeWorkspaceForCompare(params.workspace_path);
+      if (!samePath && pathStillExists(oldPath)) {
+        return this.resolveProject(projName, agentKind)!;
+      }
+    }
+
     this.db
       .prepare(
         `INSERT INTO projects (

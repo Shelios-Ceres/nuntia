@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { getNuntiaHome } from "./paths.js";
 
@@ -10,13 +11,23 @@ import { getNuntiaHome } from "./paths.js";
  *   "spawn": {
  *     "allow_elevated_permission_modes": true,   // 是否允许 nuntia_spawn 以 bypassPermissions / auto 模式开 Claude 会话（不写时默认 false）
  *     "workspace_roots": ["D:\\", "E:\\"]          // spawn 时允许的工作目录根；另外已登记的项目目录总是允许
+ *   },
+ *   "delivery": {
+ *     "allow_headless_resume": true               // 是否允许 wake 消息恢复（无人值守运行）已退出的 Claude 会话 / Codex 线程（不写时默认 false）
  *   }
  * }
+ *
+ * 不受配置影响的硬规则：spawn 永远拒绝家目录本身及其上级、盘符根目录，
+ * 以及 NUNTIA_HOME / Claude 配置目录 / CODEX_HOME / ~/.gemini / T3CODE_HOME 及其子目录和上级目录。
  */
 export interface NuntiaConfig {
   spawn: {
     allow_elevated_permission_modes: boolean;
     workspace_roots: string[];
+  };
+  delivery: {
+    /** 允许 push 恢复已退出的会话（claude -p --resume / codex exec resume）。默认 false。 */
+    allow_headless_resume: boolean;
   };
 }
 
@@ -28,6 +39,10 @@ export const DEFAULT_NUNTIA_CONFIG: NuntiaConfig = {
     // 没有配置时只允许已登记的项目目录
     workspace_roots: [],
   },
+  delivery: {
+    // 恢复已退出的会话等于无人值守运行一个 agent，默认关；需要的机器在 config.json 里显式打开，每次恢复都记审计日志。
+    allow_headless_resume: false,
+  },
 };
 
 export function getNuntiaConfigPath(): string {
@@ -37,6 +52,7 @@ export function getNuntiaConfigPath(): string {
 export function loadNuntiaConfig(): NuntiaConfig {
   const cfg: NuntiaConfig = {
     spawn: { ...DEFAULT_NUNTIA_CONFIG.spawn, workspace_roots: [...DEFAULT_NUNTIA_CONFIG.spawn.workspace_roots] },
+    delivery: { ...DEFAULT_NUNTIA_CONFIG.delivery },
   };
   const configPath = getNuntiaConfigPath();
   if (!fs.existsSync(configPath)) return cfg;
@@ -44,8 +60,9 @@ export function loadNuntiaConfig(): NuntiaConfig {
   try {
     raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
   } catch {
-    // 文件在但写坏了：提权开关按“关”处理，免得用户关掉后因为一个逗号又悄悄变回打开
+    // 文件在但写坏了：开关一律按“关”处理，免得用户关掉后因为一个逗号又悄悄变回打开
     cfg.spawn.allow_elevated_permission_modes = false;
+    cfg.delivery.allow_headless_resume = false;
     return cfg;
   }
   const spawn = (raw as { spawn?: Record<string, unknown> } | null)?.spawn;
@@ -59,15 +76,39 @@ export function loadNuntiaConfig(): NuntiaConfig {
       );
     }
   }
+  const delivery = (raw as { delivery?: Record<string, unknown> } | null)?.delivery;
+  if (delivery && typeof delivery === "object" && typeof delivery.allow_headless_resume === "boolean") {
+    cfg.delivery.allow_headless_resume = delivery.allow_headless_resume;
+  }
   return cfg;
 }
 
-/** 解析成真实路径（跟随 junction / 符号链接），失败时退回 path.resolve。 */
+/** 去掉 Windows 的扩展路径前缀（`\\?\C:\x` -> `C:\x`，`\\?\UNC\h\s` -> `\\h\s`）。 */
+function stripExtendedPrefix(p: string): string {
+  if (process.platform !== "win32") return p;
+  if (/^\\\\\?\\UNC\\/i.test(p)) return "\\\\" + p.slice(8);
+  if (/^\\\\\?\\/.test(p)) return p.slice(4);
+  return p;
+}
+
+/**
+ * 解析成真实路径（跟随 junction / 符号链接）。路径不存在时，解析最近的已存在上级再接回剩下的部分，
+ * 这样 junction 下面还没创建的子目录也不能借道绕过。
+ */
 function realPath(p: string): string {
-  try {
-    return fs.realpathSync.native(path.resolve(p));
-  } catch {
-    return path.resolve(p);
+  const resolved = path.resolve(stripExtendedPrefix(p));
+  const rest: string[] = [];
+  let cur = resolved;
+  for (;;) {
+    try {
+      const real = stripExtendedPrefix(fs.realpathSync.native(cur));
+      return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
   }
 }
 
@@ -78,8 +119,48 @@ export function isPathWithin(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/** 需要保护的目录：每次调用现算（环境变量、家目录可能变）。不 import adapters，免得成环。 */
+function protectedSpawnDirs(): { home: string; subtreeDirs: Array<{ dir: string; label: string }> } {
+  const home = os.homedir();
+  const env = process.env;
+  const pick = (v: string | undefined, fallback: string) => (v?.trim() ? path.resolve(v.trim()) : fallback);
+  return {
+    home,
+    subtreeDirs: [
+      { dir: getNuntiaHome(), label: "NUNTIA_HOME" },
+      { dir: pick(env.CLAUDE_CONFIG_DIR, path.join(home, ".claude")), label: "the Claude config directory (CLAUDE_CONFIG_DIR)" },
+      { dir: pick(env.CODEX_HOME, path.join(home, ".codex")), label: "CODEX_HOME" },
+      { dir: pick(env.NUNTIA_GEMINI_HOME, path.join(home, ".gemini")), label: "the Gemini home (NUNTIA_GEMINI_HOME / ~/.gemini)" },
+      { dir: pick(env.T3CODE_HOME, path.join(home, ".t3")), label: "T3CODE_HOME" },
+    ],
+  };
+}
+
 /**
- * spawn 的工作目录检查：必须在配置的根目录下，或者在已登记的项目目录下。
+ * spawn 工作目录的无条件拒绝清单（不看已知项目，也不看 workspace_roots）：
+ * 家目录本身及其上级、盘符根目录、NUNTIA_HOME / Claude 配置目录 / CODEX_HOME / ~/.gemini / T3CODE_HOME
+ * 及其子目录和上级目录。命中就抛错并说明是哪条规则。
+ */
+export function assertSpawnWorkspaceNotProtected(workspace: string): void {
+  const real = realPath(workspace);
+  const refuse = (rule: string): never => {
+    throw new Error(
+      `Spawn workspace "${workspace}" is refused: ${rule}. This rule always applies, regardless of known projects or spawn.workspace_roots.`,
+    );
+  };
+  if (path.parse(real).root === real) refuse("it is a filesystem/drive root");
+  const { home, subtreeDirs } = protectedSpawnDirs();
+  if (isPathWithin(home, real)) {
+    refuse(isPathWithin(real, home) ? "it is the home directory" : `it is a parent directory of the home directory (${home})`);
+  }
+  for (const { dir, label } of subtreeDirs) {
+    if (isPathWithin(real, dir)) refuse(`it is ${label} (${dir}) or inside it`);
+    if (isPathWithin(dir, real)) refuse(`it is a parent directory of ${label} (${dir})`);
+  }
+}
+
+/**
+ * spawn 的工作目录检查：先过无条件拒绝清单，再要求在配置的根目录下，或者在已登记的项目目录下。
  * 不满足就抛错并说明怎么放行。knownProjectDirs 要在把新目录登记成项目之前取，否则等于自己给自己放行。
  */
 export function assertSpawnWorkspaceAllowed(
@@ -87,6 +168,7 @@ export function assertSpawnWorkspaceAllowed(
   knownProjectDirs: Array<string | null | undefined>,
   config: NuntiaConfig = loadNuntiaConfig(),
 ): void {
+  assertSpawnWorkspaceNotProtected(workspace);
   const roots = config.spawn.workspace_roots;
   if (roots.some((r) => isPathWithin(workspace, r))) return;
   if (knownProjectDirs.some((d) => d && isPathWithin(workspace, d))) return;
