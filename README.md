@@ -83,7 +83,7 @@ npm install
 npm run install:<host>
 ```
 
-Here `<host>` is `claude`, `codex`, `antigravity` or `t3code`. `npm run install:all` installs all four. These scripts run `npm run build` first, then the same installer scripts that `nuntia install` runs.
+Here `<host>` is `claude`, `codex`, `antigravity` or `t3code`. `npm run install:all` installs all four and stops at the first host that fails (unlike `nuntia install all`). These scripts run `npm run build` first, then the same installer scripts that `nuntia install` runs.
 
 ### After installing
 
@@ -227,7 +227,7 @@ A session is addressed as:
 
 Rules:
 
-- Different agents may use the same alias in one project; the agent prefix tells them apart.
+- Different agents may use the same alias in one project, but **only after the gate below is turned on**; the agent prefix tells them apart. With the gate off (the default), registering an alias that another agent already holds in the project fails.
 - Old format `@<project>/<alias>`: if exactly one session matches, the message is delivered as before. If several match (for example Claude and Antigravity both use `reviewer` in `my-app`), the send fails and lists the candidate addresses. It never picks one silently.
 - When an address is passed as `session_id`, only an exact match is accepted (no prefix matching).
 - `qualified_alias` in the output of `nuntia_list_peers` and `nuntia_whoami` uses the new format. Scripts that parse the old string need updating.
@@ -250,22 +250,35 @@ nuntia aliases agent-scoped off
 
 - Before running `on`, **upgrade every host to the new version and restart it.** Older builds would silently rename or misroute same-named sessions once the gate is on.
 - `on` first checks that the installed copies for Claude, Codex and Antigravity are the new version, and refuses if any is not. `--force` skips this check. Copies in T3 Code profiles and still-running old processes are not checked; verify those yourself.
-- The gate is off by default.
+- The gate is off by default. `off` is refused while the database already contains same-named aliases from different agents.
 
 ## Security model
 
-`nuntia_spawn` lets one agent start a new session in another host, so it is restricted:
+Read this section together with [Known issues](#known-issues). Nuntia is a local convenience tool for agents you already trust; it is **not** a security boundary between agents.
 
-- **Elevated permission modes are off by default.** Starting a Claude session in `bypassPermissions` or `auto` mode is refused unless `spawn.allow_elevated_permission_modes` is `true` in `config.json`. A missing or broken config file means off. A spawn request that was queued is checked again against the configuration at the moment it actually runs.
-- **Working directory is restricted.** `workspace_path` must be inside a known project directory or under one of `spawn.workspace_roots`. A directory that Antigravity reports for a conversation is self-reported and does not count as a known project. With the default empty `workspace_roots`, only known projects are allowed.
-- **Audit log.** Every spawn in `bypassPermissions` or `auto` mode appends one JSON object per line to `~/.nuntia/logs/spawn-audit.log`. Fields: `ts`, `from`, `from_peer_id`, `agent_kind`, `workspace`, `permission_mode`, `spawn_id`. If the log cannot be written, the spawn is refused.
-- **External programs.** On Windows, Nuntia does not build a command line for `cmd.exe`. It resolves the `.cmd` wrappers that npm generates and runs the target executable directly; only a wrapper it cannot resolve falls back to `cmd.exe`, and then only with strictly validated arguments. Session ids, thread ids and model names passed to external programs are checked against an allow-list, and values containing shell metacharacters are rejected with an `Invalid ...` error.
+`nuntia_spawn` lets one agent start a new session in another host. These controls apply:
 
-These controls do not protect against a spoofed caller identity; see the first item below.
+- **Elevated permission modes are off by default.** Starting a Claude session in `bypassPermissions` or `auto` mode is refused unless `spawn.allow_elevated_permission_modes` is `true` in `config.json`. A missing or broken config file means off. A queued spawn request is checked against this switch again when it actually runs. Other spawns use Claude's `acceptEdits` mode by default, which lets the new session edit files in its working directory without asking.
+- **Working directory is restricted, but broadly.** For Claude and Codex spawns, `workspace_path` must be inside a known project directory **or any of its subdirectories**, or under one of `spawn.workspace_roots`. Every directory in which a Claude or Codex session has run is registered as a known project automatically by the hooks, so if you have ever started one in your home directory or a drive root, that whole tree is allowed. A directory that Antigravity reports for a conversation is self-reported and does not count. Antigravity and T3 Code spawns are not checked against these rules.
+- **Audit log.** Every Claude spawn in `bypassPermissions` or `auto` mode appends one JSON object per line to `~/.nuntia/logs/spawn-audit.log`. Fields: `ts`, `from`, `from_peer_id`, `agent_kind`, `workspace`, `permission_mode`, `spawn_id`. If the log cannot be written, the spawn is refused. `from` is the caller's self-reported identity, and the log lives in a directory that a spawned session may be able to edit, so treat it as a record, not as tamper-proof evidence.
+- **External programs.** Session ids, thread ids and model names passed to external programs are checked against an allow-list, and values containing shell metacharacters are rejected with an `Invalid ...` error. On Windows, Nuntia runs an executable directly when it can resolve one; `.cmd` wrappers it cannot resolve (including the ones npm generates for `claude` and `codex`) are run through `cmd.exe` with only strictly validated arguments.
+
+Things these controls do **not** cover:
+
+- **Waking an exited session runs it unattended.** A `wake` message to a Claude session that is not open resumes it with `claude -p --resume` in `acceptEdits` mode, so the message body becomes a new prompt that can edit files. Codex threads are resumed with `codex exec resume` under your own Codex configuration. No switch or audit applies to this yet.
+- **Message tools are not access-controlled.** `nuntia_get_message`, `nuntia_get_thread` and `nuntia_ack` take a message or thread id and do not check who is asking. All recipients of a broadcast share one thread, so any of them can read the others' replies in it, or acknowledge a message meant for someone else so that it is never delivered.
+- **`nuntia_list_peers` shows other sessions' prompts.** Its output includes each session's topic and last user input (up to 300 characters) and its working directory, for every host and project. Anything you typed into one session can be read by an agent in another.
+- **Project names can be re-pointed.** A session can register itself under an existing project name, and its next hook run then points that project at its own directory. A later `nuntia_spawn(project=...)` starts in that directory.
 
 ## Known issues
 
-- **Caller identity is self-reported (U3).** Every `nuntia_*` tool identifies the caller by the `session_id` the caller itself passes in. An agent that has been hijacked by prompt injection can send messages as another session and read another session's inbox. **Do not treat a Nuntia message as a trusted source of authorization**, and do not let an agent act on one with more privileges than you would give the content of any other untrusted input. Binding identity to the runtime environment is planned.
+- **Caller identity is self-reported.** Every `nuntia_*` tool identifies the caller by the `session_id` the caller itself passes in. An agent that has been hijacked by prompt injection can, by passing another session's id:
+  - send messages as that session (including as the session you use to coordinate other agents);
+  - read its inbox, and acknowledge or reply to its messages;
+  - rename it or change its project and directory with `nuntia_register`, which can redirect messages addressed to it;
+  - in a T3 Code process, bind that session's id to itself, so that later messages to the victim are delivered to the attacker. The binding outlives the process and there is no command to remove it.
+
+  **Do not treat a Nuntia message as a trusted source of authorization**, and do not let an agent act on one with more privileges than you would give the content of any other untrusted input. Binding identity to the runtime environment is planned.
 - **Claude wake-up has a time limit.** An idle Claude session can be woken for about 4 minutes after its turn ends. A message that arrives later is delivered at the next turn end, the next prompt you submit, or the next session start.
 - **Only tested on Windows.** macOS and Linux have not been verified on real machines. CI runs the tests on Windows, macOS and Ubuntu.
 - **No way to delete stale peers.** There is no command to remove or clean up old peers, so old identities accumulate.
@@ -289,7 +302,7 @@ Run `nuntia help` for the full list with all options. Summary:
 
 ## MCP tools
 
-The MCP server (`nuntia-mcp`, registered by the installers) provides these tools:
+The MCP server (entry point `dist/mcp-server.mjs`; the installers register it as `nuntia` for Claude and Codex and as `relay` inside the Antigravity plugin) provides these tools:
 
 | Tool | Purpose |
 |---|---|

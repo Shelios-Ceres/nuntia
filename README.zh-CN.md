@@ -83,7 +83,7 @@ npm install
 npm run install:<host>
 ```
 
-这里 `<host>` 取 `claude`、`codex`、`antigravity` 或 `t3code`。`npm run install:all` 一次装四个。这些脚本先执行 `npm run build`，再运行和 `nuntia install` 相同的安装脚本。
+这里 `<host>` 取 `claude`、`codex`、`antigravity` 或 `t3code`。`npm run install:all` 一次装四个，遇到第一个失败的宿主就停（`nuntia install all` 不会停）。这些脚本先执行 `npm run build`，再运行和 `nuntia install` 相同的安装脚本。
 
 ### 装完之后
 
@@ -227,7 +227,7 @@ nuntia uninstall <host>
 
 规则：
 
-- 同一个项目里，不同 agent 可以用同一个别名，靠 agent 前缀区分。
+- 同一个项目里，不同 agent 可以用同一个别名，但**要先打开下面的闸门**，靠 agent 前缀区分。闸门关着时（默认），登记一个项目里已被别的 agent 占用的别名会失败。
 - 旧格式 `@<project>/<alias>`：只有一个会话匹配时，照常送达。有多个匹配时（例如 Claude 和 Antigravity 在 `my-app` 里都叫 `reviewer`），发送失败并列出候选地址，不会随便挑一个。
 - 把地址当 `session_id` 传入时，只认精确匹配，不做前缀匹配。
 - `nuntia_list_peers` 和 `nuntia_whoami` 返回的 `qualified_alias` 用新格式。解析旧字符串格式的脚本需要调整。
@@ -250,22 +250,35 @@ nuntia aliases agent-scoped off
 
 - 执行 `on` 之前，**要先把所有宿主升级到新版并重启。** 闸门打开后，旧版会悄悄给同名会话改名或投错地方。
 - `on` 会先检查 Claude、Codex、Antigravity 上已安装的副本是不是新版，有一个不是就拒绝。用 `--force` 可以跳过这项检查。T3 Code profile 里的副本和仍在运行的旧进程不在检查范围内，需要自己确认。
-- 闸门默认是关的。
+- 闸门默认是关的。库里已经有不同 agent 的同名别名时，`off` 会被拒绝。
 
 ## 安全模型
 
-`nuntia_spawn` 能让一个 agent 在另一个宿主里新开会话，所以有这些限制：
+这一节要和[已知问题](#已知问题)一起看。Nuntia 是给你本来就信任的 agent 用的本地工具，**不是** agent 之间的安全边界。
 
-- **提权模式默认关。** 以 `bypassPermissions` 或 `auto` 模式开 Claude 会话，除非 `config.json` 里 `spawn.allow_elevated_permission_modes` 为 `true`，否则被拒绝。没有配置文件或配置写坏，都按关处理。排队中的 spawn 请求，真正执行时会按当时的配置再检查一次。
-- **工作目录受限。** `workspace_path` 必须在已登记的项目目录里，或者在 `spawn.workspace_roots` 的某个根目录下面。Antigravity 会话登记的目录是自报的，不算已知项目。`workspace_roots` 为默认的空数组时，只允许已知项目。
-- **审计日志。** 每次以 `bypassPermissions` 或 `auto` 模式 spawn，都会往 `~/.nuntia/logs/spawn-audit.log` 追加一行 JSON。字段：`ts`、`from`、`from_peer_id`、`agent_kind`、`workspace`、`permission_mode`、`spawn_id`。日志写不进去时，拒绝 spawn。
-- **调用外部程序。** 在 Windows 上，Nuntia 不经 `cmd.exe` 拼接命令行。它解析 npm 生成的 `.cmd` 外壳，直接运行目标 exe；只有解析不了的外壳才退回 `cmd.exe`，并且只放行通过严格校验的参数。传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。
+`nuntia_spawn` 能让一个 agent 在另一个宿主里新开会话，目前有这些限制：
 
-这些限制挡不住冒用调用方身份，见下面第一条已知问题。
+- **提权模式默认关。** 以 `bypassPermissions` 或 `auto` 模式开 Claude 会话，除非 `config.json` 里 `spawn.allow_elevated_permission_modes` 为 `true`，否则被拒绝。没有配置文件或配置写坏，都按关处理。排队中的 spawn 请求，真正执行时会按这个开关再检查一次。其他 spawn 默认用 Claude 的 `acceptEdits` 模式，新会话可以不经询问就修改工作目录里的文件。
+- **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目；所以只要你在家目录或盘符根目录启动过一次，整棵目录树都会被放行。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 和 T3 Code 的 spawn 不做这项检查。
+- **审计日志。** 每次以 `bypassPermissions` 或 `auto` 模式 spawn Claude 会话，都会往 `~/.nuntia/logs/spawn-audit.log` 追加一行 JSON。字段：`ts`、`from`、`from_peer_id`、`agent_kind`、`workspace`、`permission_mode`、`spawn_id`。日志写不进去时，拒绝 spawn。`from` 是调用方自报的身份，而且日志所在目录可能被 spawn 出来的会话改写，所以它只是记录，不能当作防篡改的证据。
+- **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。
+
+这些限制**管不到**的地方：
+
+- **叫醒已退出的会话会让它无人值守地运行。** 给一个没开着的 Claude 会话发 `wake` 消息，会用 `claude -p --resume` 以 `acceptEdits` 模式恢复它，消息正文成为新的一轮输入，可以改文件。Codex 线程用 `codex exec resume` 恢复，权限取决于你自己的 Codex 配置。这一路目前没有开关，也不记审计。
+- **消息类工具不做访问控制。** `nuntia_get_message`、`nuntia_get_thread`、`nuntia_ack` 只凭消息或线程 id 操作，不检查是谁在调用。一次广播的所有收件人共用一个线程，任何一个都能读到其他人在里面的回复，也能把发给别人的消息 ack 掉，让它不再投递。
+- **`nuntia_list_peers` 会显示其他会话的输入。** 它返回所有宿主、所有项目里每个会话的主题、最近一次用户输入（最多 300 字符）和工作目录。你在一个会话里打的内容，另一个会话里的 agent 能读到。
+- **项目名可以被改指向。** 一个会话可以把自己登记到已有的项目名下，它下一次运行 hook 时，这个项目就会指向它自己的目录。之后 `nuntia_spawn(project=...)` 会在那个目录里启动。
 
 ## 已知问题
 
-- **调用方身份靠自报（U3）。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 可以冒用别的会话的身份发消息，也能读别人的收件箱。**不要把 Nuntia 消息当成可信的授权来源**，也不要让 agent 按一条 Nuntia 消息的内容，去做超出你对其他不可信输入所愿意放行的操作。计划在以后的版本里把身份绑定到运行环境。
+- **调用方身份靠自报。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 只要传入别的会话的 id，就能：
+  - 以那个会话的身份发消息（包括冒充你用来协调其他 agent 的那个会话）；
+  - 读它的收件箱，替它 ack 或回复消息；
+  - 用 `nuntia_register` 给它改名、改项目和目录，从而把发给它的消息引到别处；
+  - 在 T3 Code 进程里，把那个会话的 id 绑定到自己身上，之后发给受害者的消息都会投给攻击方。这个绑定在进程退出后仍然有效，也没有命令可以删除。
+
+  **不要把 Nuntia 消息当成可信的授权来源**，也不要让 agent 按一条 Nuntia 消息的内容，去做超出你对其他不可信输入所愿意放行的操作。计划在以后的版本里把身份绑定到运行环境。
 - **Claude 的叫醒有时间限制。** 空闲的 Claude 会话，在回合结束后约 4 分钟内可以被叫醒。更晚到的消息，要等到下一次回合结束、下一次你提交提问，或者下一次会话启动时才送到。
 - **只在 Windows 上实测过。** macOS 和 Linux 没在真机上验证。CI 在 Windows、macOS、Ubuntu 三个平台上跑测试。
 - **没有清理过期 peer 的办法。** 没有删除或清理旧 peer 的命令，旧身份会越积越多。
@@ -289,7 +302,7 @@ nuntia aliases agent-scoped off
 
 ## MCP 工具
 
-MCP 服务（`nuntia-mcp`，由安装器注册）提供这些工具：
+MCP 服务（入口是 `dist/mcp-server.mjs`；安装器在 Claude 和 Codex 里把它注册为 `nuntia`，在 Antigravity 插件里注册为 `relay`）提供这些工具：
 
 | 工具 | 作用 |
 |---|---|
