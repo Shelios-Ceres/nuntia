@@ -2,7 +2,6 @@ import {
   AdapterRegistry,
   AntigravityAdapter,
   formatFullEnvelope,
-  isIsolatedAntigravityEnv,
   NuntiaRelay,
   NuntiaStore,
   type AntigravityHookInput,
@@ -28,56 +27,12 @@ function registerFromHook(
   status: "active" | "idle",
 ): Peer | null {
   const convId = input.conversationId?.trim();
-  const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
-  if (!convId && !envT3ThreadId) return null;
+  if (!convId) return null;
 
   const workspacePath =
     Array.isArray(input.workspacePaths) && input.workspacePaths.length > 0
       ? input.workspacePaths[0]
       : (input.cwd ?? null);
-
-  // Zero-latency promotion when running inside T3 Code's isolated Antigravity ACP profile
-  if (envT3ThreadId) {
-    const owner = store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: envT3ThreadId,
-      workspace_path: workspacePath,
-      cwd: input.cwd ?? null,
-      last_user_input: input.lastUserInput ?? undefined,
-      model: input.modelName ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "antigravity",
-        hostedNativeId: convId ?? null,
-        transcriptPath: input.transcriptPath ?? null,
-      },
-    });
-    if (convId && convId !== envT3ThreadId) {
-      store.upsertPeerBinding("antigravity", convId, owner.peer_id);
-    }
-    return owner;
-  }
-
-  // If this Antigravity conversation is hosted inside a T3 Code thread,
-  // refresh and return the owning `t3code:<appThreadId>` peer instead of creating a ghost duplicate.
-  const t3Owner = convId
-    ? store.resolveOwnerPeerForProvider(convId, "antigravity")
-    : null;
-  if (t3Owner) {
-    return store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: t3Owner.native_id,
-      last_user_input: input.lastUserInput ?? undefined,
-      model: input.modelName ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "antigravity",
-        hostedNativeId: convId,
-      },
-    });
-  }
-
-  if (!convId) return null;
 
   return store.upsertPeer({
     agent_kind: "antigravity",
@@ -134,7 +89,7 @@ async function flushOutboundIfPossible(
   store: NuntiaStore,
   currentPeerId?: string,
 ): Promise<void> {
-  if (!process.env.ANTIGRAVITY_LS_ADDRESS || isIsolatedAntigravityEnv()) return;
+  if (!process.env.ANTIGRAVITY_LS_ADDRESS) return;
   const pending = store.getPendingWakeMessages("antigravity", 10);
   if (pending.length === 0) return;
   const relay = new NuntiaRelay({

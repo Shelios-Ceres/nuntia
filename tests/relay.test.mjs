@@ -16,12 +16,9 @@ import {
   CodexAdapter,
   discoverClaudeSessions,
   discoverCodexThreads,
-  discoverT3CodeState,
   formatWindowsBatchSafeNotice,
   isAgentKind,
-  isIsolatedAntigravityEnv,
   isReasoningEffort,
-  isT3ShadowCodexHome,
   NuntiaRelay,
   NuntiaStore,
   parseCanonicalPeerId,
@@ -31,7 +28,6 @@ import {
   resolveClaudeConfigDir,
   resolveClaudeJsonPath,
   resolveCodexHome,
-  T3CodeAdapter,
   verifyMessageIntegrity,
 } from "../dist/core.mjs";
 
@@ -56,8 +52,6 @@ function createTempEnv() {
 
 describe("Nuntia Core Relay", () => {
   const HERMETIC_ENV_KEYS = [
-    "T3CODE_THREAD_ID",
-    "T3CODE_PROVIDER_ISOLATION",
     "ANTIGRAVITY_APP_DATA_DIR",
     "ANTIGRAVITY_HOME",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -927,196 +921,75 @@ process.exit(1);
     }
   });
 
-  it("discovers T3 Code projects/threads/bindings, deduplicates hosted provider ghosts, and promotes inner sender/target identities", async () => {
+  it("keeps legacy t3code peers readable and read-only: list / resolve / send do not throw, nothing is delivered, register / spawn are refused", async () => {
     const env = createTempEnv();
-    const fakeT3Home = path.join(env.dir, "t3-home");
-    const userdataDir = path.join(fakeT3Home, "userdata");
-    fs.mkdirSync(userdataDir, { recursive: true });
-    const stateDbPath = path.join(userdataDir, "statev2.sqlite");
-
-    const { DatabaseSync } = await import("node:sqlite");
-    const tdb = new DatabaseSync(stateDbPath);
-    tdb.exec(`
-      CREATE TABLE projection_projects (
-        project_id TEXT PRIMARY KEY,
-        title TEXT,
-        workspace_root TEXT,
-        updated_at TEXT,
-        archived_at TEXT,
-        deleted_at TEXT
-      );
-      CREATE TABLE orchestration_v2_projection_threads (
-        thread_id TEXT PRIMARY KEY,
-        project_id TEXT,
-        title TEXT,
-        default_provider TEXT,
-        provider_instance_id TEXT,
-        updated_at TEXT,
-        archived_at TEXT,
-        deleted_at TEXT,
-        payload_json TEXT
-      );
-      CREATE TABLE orchestration_v2_projection_provider_threads (
-        provider_thread_id TEXT PRIMARY KEY,
-        thread_id TEXT,
-        provider TEXT,
-        driver TEXT,
-        provider_instance_id TEXT,
-        status TEXT,
-        updated_at TEXT,
-        payload_json TEXT
-      );
-    `);
-
-    tdb
-      .prepare(
-        `INSERT INTO projection_projects VALUES (?, ?, ?, ?, NULL, NULL)`,
-      )
-      .run("proj-vista", "Vista", "D:\\work\\vista-app", "2026-11-22T05:00:00Z");
-    tdb
-      .prepare(
-        `INSERT INTO projection_projects VALUES (?, ?, ?, ?, NULL, NULL)`,
-      )
-      .run("proj-plugin", "Plugin", "D:\\work\\plugin-app", "2026-11-22T06:00:00Z");
-
-    tdb
-      .prepare(
-        `INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-      )
-      .run(
-        "t3-thread-tips",
-        "proj-vista",
-        "Tips",
-        "antigravity",
-        "antigravity",
-        "2026-11-22T05:30:00Z",
-        JSON.stringify({ modelSelection: { model: "gemini-4-neon" } }),
-      );
-    // Delegated subagent task MUST be filtered out
-    tdb
-      .prepare(
-        `INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-      )
-      .run(
-        "thread:delegated-task:sub-001",
-        "proj-plugin",
-        "Internal Subagent",
-        "codex",
-        "codex",
-        "2026-11-22T06:10:00Z",
-        "{}",
-      );
-
-    tdb
-      .prepare(
-        `INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        "pt-1",
-        "t3-thread-tips",
-        "antigravity",
-        "antigravity",
-        "antigravity",
-        "idle",
-        "2026-11-22T05:30:00Z",
-        JSON.stringify({
-          driver: "antigravity",
-          nativeThreadRef: {
-            driver: "antigravity",
-            nativeId: "inner-agy-uuid-999",
-            strength: "strong",
-          },
-        }),
-      );
-    tdb.close();
-
-    const discovered = discoverT3CodeState({ t3Home: fakeT3Home });
-    assert.equal(discovered.projects.length, 2);
-    assert.equal(discovered.threads.length, 1);
-    assert.equal(discovered.threads[0].thread_id, "t3-thread-tips");
-    assert.equal(discovered.bindings.length, 1);
-    assert.equal(discovered.bindings[0].provider_native_id, "inner-agy-uuid-999");
-
     const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
-    const pushedTargets = [];
-    const mockT3Adapter = {
-      kind: "t3code",
-      canPush: () => true,
-      async push(peer, message) {
-        pushedTargets.push({ peer_id: peer.peer_id, msg_id: message.msg_id });
-        return { ok: true, channel: "mock:t3code" };
-      },
-    };
-    const mockAgyAdapter = {
+    const pushed = [];
+    const mockAgy = {
       kind: "antigravity",
       canPush: () => true,
-      async push(peer, message) {
-        pushedTargets.push({ peer_id: peer.peer_id, msg_id: message.msg_id });
+      async push(peer) {
+        pushed.push(peer.peer_id);
         return { ok: true, channel: "mock:antigravity" };
       },
     };
-    const relay = new NuntiaRelay({
-      store,
-      adapters: new AdapterRegistry([mockAgyAdapter, mockT3Adapter]),
-    });
-
+    const relay = new NuntiaRelay({ store, adapters: new AdapterRegistry([mockAgy]) });
     try {
-      // Pre-existing standalone registration of the inner Antigravity session (simulating hook)
-      relay.registerPeer({
-        agent_kind: "antigravity",
-        native_id: "inner-agy-uuid-999",
-        workspace_path: "D:\\work\\vista-app",
+      // 模拟线上库里遗留的旧 t3code peer（走 store 直接写，relay 已经不允许新建）
+      const legacy = store.upsertPeer({
+        agent_kind: "t3code",
+        native_id: "t3-thread-legacy",
+        workspace_path: winDir("Vista", "D"),
+        alias: "Tips",
       });
-      relay.registerPeer({
+      const sender = relay.registerPeer({
         agent_kind: "antigravity",
-        native_id: "external-agy-1",
+        native_id: "agy-sender-1",
         workspace_path: winDir("Nuntia", "D"),
-        alias: "external",
+        alias: "sender",
       });
 
-      const syncRes = relay.syncT3CodePeers({ t3Home: fakeT3Home });
-      assert.equal(syncRes.projects.length, 2);
-      assert.equal(syncRes.peers.length, 1);
-      assert.equal(syncRes.bindings_count, 1);
+      // 读：列出、各种写法都能解析
+      assert.ok(store.listPeers().some((p) => p.peer_id === legacy.peer_id));
+      assert.equal(store.listPeers({ agent_kind: "t3code" }).length, 1);
+      assert.equal(store.resolvePeer("t3code:t3-thread-legacy")?.peer_id, legacy.peer_id);
+      assert.equal(store.resolvePeer("t3code:Vista/Tips")?.peer_id, legacy.peer_id);
+      assert.equal(store.resolvePeer("t3:Vista/Tips")?.peer_id, legacy.peer_id);
+      assert.equal(store.resolvePeer("t3-thread-legacy")?.peer_id, legacy.peer_id);
 
-      // Default listPeers MUST hide the hosted ghost `antigravity:inner-agy-uuid-999`!
-      const visible = store.listPeers();
-      assert.equal(
-        visible.some((p) => p.peer_id === "antigravity:inner-agy-uuid-999"),
-        false,
+      // 发消息：只入队，不投递，不崩
+      const res = await relay.send({
+        from_peer_id: sender.peer_id,
+        to: "t3code:t3-thread-legacy",
+        body: "hello legacy",
+      });
+      assert.equal(res.to_peer.peer_id, legacy.peer_id);
+      assert.equal(res.push_attempted, false);
+      assert.equal(res.push_succeeded, false);
+      assert.equal(res.delivery_channel, "mailbox");
+      assert.match(res.warning, /T3 Code support has been removed/);
+      assert.equal(res.message.status, "queued");
+      assert.deepEqual(pushed, []);
+
+      // 写：不能新建、不能 spawn、不能以它的身份发消息
+      assert.throws(
+        () => relay.registerPeer({ agent_kind: "t3code", native_id: "t3-new", alias: "x" }),
+        /T3 Code support has been removed/,
       );
-      const t3Peer = visible.find((p) => p.peer_id === "t3code:t3-thread-tips");
-      assert.ok(t3Peer);
-      assert.equal(t3Peer.qualified_alias, "t3code:Vista/Tips");
-      assert.equal(t3Peer.metadata.hostedProvider, "antigravity");
-
-      // Sending FROM the inner Antigravity UUID automatically promotes sender to `t3code:t3-thread-tips`!
-      const outbound = await relay.send({
-        from_peer_id: "inner-agy-uuid-999",
-        to: "@Nuntia/external",
-        body: "Hello from inside T3 Code!",
-      });
-      assert.equal(outbound.from_peer.peer_id, "t3code:t3-thread-tips");
-      assert.equal(outbound.message.from_peer_id, "t3code:t3-thread-tips");
-
-      // Sending TO the inner Antigravity UUID automatically routes to `t3code:t3-thread-tips` (T3CodeAdapter)!
-      const inbound = await relay.send({
-        from_peer_id: "external-agy-1",
-        to: "antigravity:inner-agy-uuid-999",
-        body: "Reply routed cleanly through T3 Code!",
-      });
-      assert.equal(inbound.to_peer.peer_id, "t3code:t3-thread-tips");
-      assert.equal(inbound.delivery_channel, "mock:t3code");
-      assert.equal(pushedTargets[1].peer_id, "t3code:t3-thread-tips");
-
-      // Adapter sanity
-      const realAdapter = new T3CodeAdapter({ t3Home: fakeT3Home });
-      assert.equal(realAdapter.kind, "t3code");
+      await assert.rejects(
+        relay.spawn({ from_peer_id: sender.peer_id, agent_kind: "t3code", project: "Vista", prompt: "x" }),
+        /T3 Code support has been removed/,
+      );
+      assert.throws(
+        () => relay.resolveSenderPeer(legacy.peer_id, "antigravity"),
+        /T3 Code support has been removed/,
+      );
     } finally {
       relay.close();
       env.cleanup();
     }
   });
+
 
   it("boots dist/mcp-server.mjs over stdio and lists all 11 Nuntia tools", async () => {
     const env = createTempEnv();
@@ -1195,216 +1068,18 @@ process.exit(1);
     }
   });
 
-  it("blocks direct Antigravity push/spawn in T3-isolated ACP profiles and exits isolated watch-dispatch cleanly", () => {
-    assert.equal(
-      isIsolatedAntigravityEnv({
-        ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:50051",
-        ANTIGRAVITY_APP_DATA_DIR: "C:\\Users\\demo\\.gemini\\antigravity",
-      }),
-      false,
-    );
-    assert.equal(
-      isIsolatedAntigravityEnv({
-        ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:50051",
-        T3CODE_THREAD_ID: "1371620c-d168-451f-9b30-b66a7b62e78d",
-      }),
-      true,
-    );
-    assert.equal(
-      isIsolatedAntigravityEnv({
-        ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:50051",
-        ANTIGRAVITY_APP_DATA_DIR:
-          "C:\\Users\\demo\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd\\antigravity-acp",
-      }),
-      true,
-    );
-    assert.equal(
-      isIsolatedAntigravityEnv({
-        ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:50051",
-        T3CODE_PROVIDER_ISOLATION: "managed-profile",
-      }),
-      true,
-    );
-
-    const prevLs = process.env.ANTIGRAVITY_LS_ADDRESS;
-    const prevT3 = process.env.T3CODE_THREAD_ID;
-    const prevAppDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
-    try {
-      process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:55555";
-      delete process.env.T3CODE_THREAD_ID;
-      process.env.ANTIGRAVITY_APP_DATA_DIR = "C:\\Users\\demo\\.gemini\\antigravity";
-
-      const adapter = new AntigravityAdapter();
-      const targetPeer = {
-        peer_id: "antigravity:11111111-2222-4333-8444-555555555555",
-        agent_kind: "antigravity",
-        native_id: "11111111-2222-4333-8444-555555555555",
-      };
-      assert.equal(adapter.canPush(targetPeer), true);
-      assert.equal(adapter.canSpawn(), true);
-
-      // Inside T3-isolated ACP: must NOT push directly to isolated LS
-      process.env.T3CODE_THREAD_ID = "1371620c-d168-451f-9b30-b66a7b62e78d";
-      assert.equal(adapter.canPush(targetPeer), false);
-      assert.equal(adapter.canSpawn(), false);
-    } finally {
-      if (prevLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
-      else process.env.ANTIGRAVITY_LS_ADDRESS = prevLs;
-      if (prevT3 === undefined) delete process.env.T3CODE_THREAD_ID;
-      else process.env.T3CODE_THREAD_ID = prevT3;
-      if (prevAppDir === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
-      else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppDir;
-    }
-
-    // watch-dispatch must immediately exit cleanly in isolated env instead of running a duplicate sidecar.
-    // CLI 启动时会打开数据库：必须指向临时目录，否则会打开（并迁移）用户的线上库 ~/.nuntia/nuntia.db。
-    const cliEnv = createTempEnv();
-    let cliOut;
-    try {
-      cliOut = execFileSync(
-        process.execPath,
-        [path.resolve("dist/cli.mjs"), "watch-dispatch", "--agent", "antigravity"],
-        {
-          env: {
-            ...process.env,
-            NUNTIA_HOME: cliEnv.dir,
-            NUNTIA_DB_PATH: cliEnv.dbPath,
-            T3CODE_THREAD_ID: "1371620c-d168-451f-9b30-b66a7b62e78d",
-            ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:55555",
-          },
-          encoding: "utf8",
-        },
-      );
-    } finally {
-      cliEnv.cleanup();
-    }
-    assert.match(cliOut, /T3-isolated Antigravity profile; exiting/);
+  it("resolves the Codex home from CODEX_HOME, falling back to ~/.codex", () => {
+    assert.equal(resolveCodexHome(undefined, { CODEX_HOME: "D:\NormalCodex" }), path.resolve("D:\NormalCodex"));
+    assert.equal(resolveCodexHome(undefined, {}), path.join(os.homedir(), ".codex"));
+    assert.equal(resolveCodexHome("D:\Explicit", { CODEX_HOME: "D:\NormalCodex" }), path.resolve("D:\Explicit"));
   });
 
-  it("resolves host Codex home cleanly when running inside T3 Code extensionOverlay shadow home", () => {
-    assert.equal(
-      isT3ShadowCodexHome("C:\\Users\\demo\\.t3\\userdata\\providers\\codex\\deadbeef", {}),
-      true,
-    );
-    assert.equal(
-      isT3ShadowCodexHome("C:\\Users\\demo\\.codex", {}),
-      false,
-    );
-
-    const sharedExplicit = resolveCodexHome(undefined, {
-      CODEX_HOME: "C:\\Users\\demo\\.t3\\userdata\\providers\\codex\\deadbeef",
-      T3CODE_CODEX_SHARED_HOME: "D:\\CustomCodexHome",
-    });
-    assert.equal(sharedExplicit, path.resolve("D:\\CustomCodexHome"));
-
-    const fallbackHost = resolveCodexHome(undefined, {
-      CODEX_HOME: "C:\\Users\\demo\\.t3\\userdata\\providers\\codex\\deadbeef",
-    });
-    assert.equal(fallbackHost, path.join(os.homedir(), ".codex"));
-
-    const normalCustom = resolveCodexHome(undefined, {
-      CODEX_HOME: "D:\\NormalCodex",
-    });
-    assert.equal(normalCustom, path.resolve("D:\\NormalCodex"));
-  });
-
-  it("promotes T3CODE_THREAD_ID with zero latency in Antigravity/Codex hooks and resolveSenderPeer", () => {
+  it("never splits non-AgentKind colon prefixes like mcp:<uuid> into ghost agent_kind rows", () => {
     const env = createTempEnv();
     const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
     const relay = new NuntiaRelay({ store });
-
-    const prevT3 = process.env.T3CODE_THREAD_ID;
     try {
-      // 1. Antigravity hook zero-latency promotion (even before statev2.sqlite sync)
-      const agyHookOut = JSON.parse(
-        execFileSync(
-          process.execPath,
-          [path.resolve("dist/hook-runner.mjs"), "session-start"],
-          {
-            input: JSON.stringify({
-              conversationId: "inner-agy-uuid-001",
-              cwd: "d:\\work\\Nuntia",
-              modelName: "gemini-3",
-            }),
-            env: {
-              ...process.env,
-              NUNTIA_HOME: env.dir,
-              NUNTIA_DB_PATH: env.dbPath,
-              T3CODE_THREAD_ID: "t3-live-thread-001",
-            },
-            encoding: "utf8",
-          },
-        ),
-      );
-      assert.match(
-        agyHookOut.injectSteps[0].systemMessage.systemMessage,
-        /t3code:t3-live-thread-001/,
-      );
-      assert.equal(
-        store.resolveOwnerPeerForProvider("inner-agy-uuid-001", "antigravity")?.peer_id,
-        "t3code:t3-live-thread-001",
-      );
-
-      // 2. Codex hook zero-latency promotion
-      const codexHookOut = JSON.parse(
-        execFileSync(
-          process.execPath,
-          [path.resolve("dist/codex-hook-runner.mjs"), "session-start"],
-          {
-            input: JSON.stringify({
-              session_id: "inner-codex-uuid-002",
-              cwd: "d:\\work\\Nuntia",
-              model: "gpt-6.2-astra",
-            }),
-            env: {
-              ...process.env,
-              NUNTIA_HOME: env.dir,
-              NUNTIA_DB_PATH: env.dbPath,
-              T3CODE_THREAD_ID: "t3-live-thread-002",
-            },
-            encoding: "utf8",
-          },
-        ),
-      );
-      assert.match(
-        codexHookOut.hookSpecificOutput.additionalContext,
-        /t3code:t3-live-thread-002/,
-      );
-      assert.equal(
-        store.resolveOwnerPeerForProvider("inner-codex-uuid-002", "codex")?.peer_id,
-        "t3code:t3-live-thread-002",
-      );
-
-      // 3. relay.resolveSenderPeer zero-latency promotion
-      process.env.T3CODE_THREAD_ID = "t3-live-thread-003";
-      const promoted = relay.resolveSenderPeer("inner-agy-uuid-003", "antigravity");
-      assert.equal(promoted.peer_id, "t3code:t3-live-thread-003");
-      assert.equal(
-        store.resolveOwnerPeerForProvider("inner-agy-uuid-003", "antigravity")?.peer_id,
-        "t3code:t3-live-thread-003",
-      );
-    } finally {
-      if (prevT3 === undefined) delete process.env.T3CODE_THREAD_ID;
-      else process.env.T3CODE_THREAD_ID = prevT3;
-      relay.close();
-      env.cleanup();
-    }
-  });
-
-  it("never splits non-AgentKind colon prefixes like mcp:<uuid> into ghost agent_kind rows across store, relay, hooks, and MCP", async () => {
-    const env = createTempEnv();
-    const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
-    const relay = new NuntiaRelay({ store });
-
-    const prevT3 = process.env.T3CODE_THREAD_ID;
-    try {
-      // 1. parseCanonicalPeerId & isAgentKind strict prefix validation
-      assert.equal(isAgentKind("t3code"), true);
       assert.equal(isAgentKind("mcp"), false);
-      assert.deepEqual(parseCanonicalPeerId("t3code:mcp:0a0a39df-1111"), {
-        agent_kind: "t3code",
-        native_id: "mcp:0a0a39df-1111",
-      });
       assert.deepEqual(parseCanonicalPeerId("antigravity:conv-123"), {
         agent_kind: "antigravity",
         native_id: "conv-123",
@@ -1412,7 +1087,6 @@ process.exit(1);
       assert.equal(parseCanonicalPeerId("mcp:0a0a39df-1111"), null);
       assert.equal(parseCanonicalPeerId("thread:abc:def"), null);
 
-      // store.upsertPeer must reject invalid agent_kind
       assert.throws(
         () =>
           store.upsertPeer({
@@ -1422,51 +1096,16 @@ process.exit(1);
         /Invalid agent_kind "mcp"/,
       );
 
-      // 2. Pre-existing t3code:mcp:<uuid> peer + hosted provider binding
-      const existingT3 = relay.registerPeer({
-        agent_kind: "t3code",
+      // 裸的 mcp:<uuid> 按默认 agent 登记，整串保留为 native_id
+      const fresh = relay.resolveSenderPeer("mcp:brand-new-2222", "antigravity");
+      assert.equal(fresh.peer_id, "antigravity:mcp:brand-new-2222");
+      assert.equal(fresh.native_id, "mcp:brand-new-2222");
+      assert.deepEqual(relay.resolvePeerIdentityForRegistration("mcp:0a0a39df-1111", "codex"), {
+        agent_kind: "codex",
         native_id: "mcp:0a0a39df-1111",
-        project_name: "Nuntia",
-        alias: "t3-1",
-        workspace_path: "D:\\work\\Nuntia",
       });
-      store.upsertPeerBinding("antigravity", "inner-agy-0a0a", existingT3.peer_id);
 
-      // Bare `mcp:<uuid>` resolves to `t3code:mcp:<uuid>` with or without explicit agent_kind
-      assert.deepEqual(
-        relay.resolvePeerIdentityForRegistration("mcp:0a0a39df-1111", "antigravity", {
-          explicitAgentKind: "t3code",
-        }),
-        { agent_kind: "t3code", native_id: "mcp:0a0a39df-1111" },
-      );
-      assert.deepEqual(
-        relay.resolvePeerIdentityForRegistration("mcp:0a0a39df-1111", "antigravity"),
-        { agent_kind: "t3code", native_id: "mcp:0a0a39df-1111" },
-      );
-      assert.deepEqual(
-        relay.resolvePeerIdentityForRegistration("mcp:0a0a39df-1111", "codex", {
-          explicitAgentKind: "codex",
-        }),
-        { agent_kind: "t3code", native_id: "mcp:0a0a39df-1111" },
-      );
-      // Hosted provider UUID and canonical provider peer_id both promote to `t3code:mcp:<uuid>`
-      assert.deepEqual(
-        relay.resolvePeerIdentityForRegistration("inner-agy-0a0a", "antigravity"),
-        { agent_kind: "t3code", native_id: "mcp:0a0a39df-1111" },
-      );
-      assert.deepEqual(
-        relay.resolvePeerIdentityForRegistration("antigravity:inner-agy-0a0a", "antigravity"),
-        { agent_kind: "t3code", native_id: "mcp:0a0a39df-1111" },
-      );
-
-      // Fresh `mcp:<uuid>` not yet in DB still resolves as t3code without creating a ghost `mcp:*` row
-      delete process.env.T3CODE_THREAD_ID;
-      const freshSender = relay.resolveSenderPeer("mcp:brand-new-2222", "antigravity");
-      assert.equal(freshSender.peer_id, "t3code:mcp:brand-new-2222");
-      assert.equal(freshSender.agent_kind, "t3code");
-      assert.equal(freshSender.native_id, "mcp:brand-new-2222");
-
-      // Non-AgentKind colon ID with explicit custom kind stays intact
+      // 带显式 custom kind 的非 AgentKind 冒号 ID 原样保留
       assert.deepEqual(
         relay.resolvePeerIdentityForRegistration("custom-ns:item-42", "antigravity", {
           explicitAgentKind: "custom",
@@ -1474,176 +1113,13 @@ process.exit(1);
         { agent_kind: "custom", native_id: "custom-ns:item-42" },
       );
 
-      // T3CODE_THREAD_ID="mcp:..." promotion does not hijack another `mcp:...` thread
-      process.env.T3CODE_THREAD_ID = "mcp:0a0a39df-1111";
-      assert.equal(
-        relay.resolveSenderPeer("mcp:0a0a39df-1111", "antigravity").peer_id,
-        "t3code:mcp:0a0a39df-1111",
-      );
-      assert.equal(
-        relay.resolveSenderPeer("mcp:other-thread-3333", "antigravity").peer_id,
-        "t3code:mcp:other-thread-3333",
-      );
-      assert.equal(
-        relay.resolveSenderPeer("inner-agy-unseen-4444", "antigravity").peer_id,
-        "t3code:mcp:0a0a39df-1111",
-      );
-
-      // 3. Hooks emit canonical `peer_id` (t3code:mcp:...) and matching agent_kind
-      const agyHookOut = JSON.parse(
-        execFileSync(
-          process.execPath,
-          [path.resolve("dist/hook-runner.mjs"), "session-start"],
-          {
-            input: JSON.stringify({
-              conversationId: "inner-agy-hook-5555",
-              cwd: "d:\\work\\Nuntia",
-            }),
-            env: {
-              ...process.env,
-              NUNTIA_HOME: env.dir,
-              NUNTIA_DB_PATH: env.dbPath,
-              T3CODE_THREAD_ID: "mcp:hook-thread-5555",
-            },
-            encoding: "utf8",
-          },
-        ),
-      );
-      assert.match(
-        agyHookOut.injectSteps[0].systemMessage.systemMessage,
-        /Pass session_id="t3code:mcp:hook-thread-5555"/,
-      );
-
-      const codexHookOut = JSON.parse(
-        execFileSync(
-          process.execPath,
-          [path.resolve("dist/codex-hook-runner.mjs"), "session-start"],
-          {
-            input: JSON.stringify({
-              session_id: "inner-codex-hook-6666",
-              cwd: "d:\\work\\Nuntia",
-            }),
-            env: {
-              ...process.env,
-              NUNTIA_HOME: env.dir,
-              NUNTIA_DB_PATH: env.dbPath,
-              T3CODE_THREAD_ID: "mcp:hook-thread-6666",
-            },
-            encoding: "utf8",
-          },
-        ),
-      );
-      assert.match(
-        codexHookOut.hookSpecificOutput.additionalContext,
-        /Pass session_id="t3code:mcp:hook-thread-6666" \(agent_kind="t3code"\)/,
-      );
-
-      // 4. End-to-end MCP stdio test: nuntia_register & nuntia_whoami with bare `mcp:<uuid>`
-      const { spawn } = await import("node:child_process");
-      const mcpChild = spawn(process.execPath, [path.resolve("dist/mcp-server.mjs")], {
-        env: {
-          ...process.env,
-          NUNTIA_HOME: env.dir,
-          NUNTIA_DB_PATH: env.dbPath,
-          T3CODE_HOME: path.join(env.dir, "empty-t3-home"),
-          T3CODE_THREAD_ID: "",
-        },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-
-      const responses = [];
-      let buffer = "";
-      mcpChild.stdout.setEncoding("utf8");
-      mcpChild.stdout.on("data", (chunk) => {
-        buffer += chunk;
-        let idx;
-        while ((idx = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, idx).trim();
-          buffer = buffer.slice(idx + 1);
-          if (line) responses.push(JSON.parse(line));
-        }
-      });
-
-      const sendRpc = (obj) => mcpChild.stdin.write(`${JSON.stringify(obj)}\n`);
-      const waitForId = async (id) => {
-        const deadline = Date.now() + 4000;
-        while (Date.now() < deadline && !responses.some((r) => r.id === id)) {
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        return responses.find((r) => r.id === id);
-      };
-
-      try {
-        sendRpc({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: {
-            protocolVersion: "2024-11-05",
-            capabilities: {},
-            clientInfo: { name: "nuntia-mcp-prefix-test", version: "0.1.0" },
-          },
-        });
-        sendRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
-        sendRpc({
-          jsonrpc: "2.0",
-          id: 2,
-          method: "tools/call",
-          params: {
-            name: "nuntia_register",
-            arguments: {
-              session_id: "mcp:0a0a39df-1111",
-              agent_kind: "t3code",
-              project_name: "Nuntia",
-              alias: "Nuntia-Architect",
-              role: "Nuntia-Architect",
-            },
-          },
-        });
-
-        const regResp = await waitForId(2);
-        assert.ok(regResp && !regResp.result.isError, "nuntia_register should succeed");
-        const regPayload = JSON.parse(regResp.result.content[0].text);
-        assert.equal(regPayload.peer.peer_id, "t3code:mcp:0a0a39df-1111");
-        assert.equal(regPayload.peer.agent_kind, "t3code");
-        assert.equal(regPayload.peer.native_id, "mcp:0a0a39df-1111");
-        assert.equal(regPayload.peer.qualified_alias, "t3code:Nuntia/Nuntia-Architect");
-
-        sendRpc({
-          jsonrpc: "2.0",
-          id: 3,
-          method: "tools/call",
-          params: {
-            name: "nuntia_whoami",
-            arguments: {
-              session_id: "mcp:0a0a39df-1111",
-            },
-          },
-        });
-
-        const whoResp = await waitForId(3);
-        assert.ok(whoResp && !whoResp.result.isError, "nuntia_whoami should succeed");
-        const whoPayload = JSON.parse(whoResp.result.content[0].text);
-        assert.equal(whoPayload.peer.peer_id, "t3code:mcp:0a0a39df-1111");
-        assert.equal(whoPayload.peer.qualified_alias, "t3code:Nuntia/Nuntia-Architect");
-
-        // Confirm ZERO ghost `agent_kind="mcp"` rows exist in the DB
-        const ghostRows = store.db
-          .prepare(`SELECT peer_id FROM peers WHERE agent_kind = 'mcp'`)
-          .all();
-        assert.equal(ghostRows.length, 0);
-      } finally {
-        const exited = new Promise((resolve) => mcpChild.once("exit", resolve));
-        mcpChild.kill();
-        await exited;
-      }
+      assert.equal(store.db.prepare(`SELECT peer_id FROM peers WHERE agent_kind = 'mcp'`).all().length, 0);
     } finally {
-      if (prevT3 === undefined) delete process.env.T3CODE_THREAD_ID;
-      else process.env.T3CODE_THREAD_ID = prevT3;
       relay.close();
       env.cleanup();
     }
   });
+
 
   it("supports Codex reasoning effort in nuntia_spawn: schema, idempotent DB migration, argv builder, injection guard, and adapter forwarding", async () => {
     const env = createTempEnv();
@@ -2281,7 +1757,7 @@ describe("Claude Code first-class host integration", () => {
     );
   });
 
-  it("runs Claude hook-runner contract with subagent isolation, CLAUDE_ENV_FILE, T3 promotion, and stop-rewake", async () => {
+  it("runs Claude hook-runner contract with subagent isolation, CLAUDE_ENV_FILE, and stop-rewake", async () => {
     const env = createTempEnv();
     const claudeCfg = path.join(env.dir, "claude-cfg");
     const sessionsDir = path.join(claudeCfg, "sessions");
@@ -2296,7 +1772,6 @@ describe("Claude Code first-class host integration", () => {
       NUNTIA_DB_PATH: env.dbPath,
       CLAUDE_CONFIG_DIR: claudeCfg,
       CLAUDE_ENV_FILE: envFilePath,
-      T3CODE_THREAD_ID: "",
       NUNTIA_SKIP_HOOKS: "",
     };
 
@@ -2394,26 +1869,7 @@ describe("Claude Code first-class host integration", () => {
       assert.equal(stopOut.decision, "block");
       assert.match(stopOut.reason, /Run checks\./);
 
-      // 6. T3CODE_THREAD_ID promotes Claude session identity cleanly
-      const hostedSid = "55555555-5555-4555-8555-555555555555";
-      const t3StartOut = JSON.parse(
-        execFileSync(process.execPath, [hookScript, "session-start"], {
-          input: JSON.stringify({
-            session_id: hostedSid,
-            cwd: env.dir,
-          }),
-          env: {
-            ...hookEnv,
-            T3CODE_THREAD_ID: "t3-claude-host-1",
-          },
-          encoding: "utf8",
-        }),
-      );
-      assert.match(t3StartOut.hookSpecificOutput.additionalContext, /t3code:t3-claude-host-1/);
-      const owner = store.resolveOwnerPeerForProvider(hostedSid, "claude");
-      assert.equal(owner?.peer_id, "t3code:t3-claude-host-1");
-
-      // 7. stop-rewake direct contract tests
+      // 6. stop-rewake direct contract tests
       const { handleClaudeHook } = await import("../dist/claude-hook-runner.mjs");
 
       // Not live interactive -> exits 0 immediately

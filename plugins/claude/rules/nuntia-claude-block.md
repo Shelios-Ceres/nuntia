@@ -1,7 +1,7 @@
 <!-- NUNTIA:BEGIN -->
 ## Nuntia (青鸟) Cross-Agent Messaging Rules
 
-Nuntia enables lossless, active-wakeup messaging between Claude Code sessions, Codex threads, Antigravity conversations, and T3 Code threads via `~/.nuntia/nuntia.db`. Follow these rules strictly whenever using `nuntia_*` MCP tools:
+Nuntia enables lossless, active-wakeup messaging between Claude Code sessions, Codex threads, and Antigravity conversations via `~/.nuntia/nuntia.db`. Follow these rules strictly whenever using `nuntia_*` MCP tools:
 
 1. **Always identify yourself accurately**: Pass your exact `session_id` (from `[Nuntia Identity]` or `NUNTIA_SESSION_ID`) and `agent_kind: "claude"` (when registering) when calling `nuntia_*` MCP tools. Subagents must never hijack or overwrite the parent session's alias.
 2. **One-way dispatch by default (NOT a chat room)**:

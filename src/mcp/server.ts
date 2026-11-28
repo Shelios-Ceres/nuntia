@@ -50,9 +50,6 @@ function getDefaultAgentKind(): AgentKind {
   if (override && isAgentKind(override)) {
     return override;
   }
-  if (process.env.T3CODE_THREAD_ID?.trim()) {
-    return "t3code";
-  }
   if (process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID) {
     return "codex";
   }
@@ -63,23 +60,16 @@ function getDefaultAgentKind(): AgentKind {
 }
 
 function resolveCallerSessionId(explicit?: string): string {
-  const t3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
-  const normalizedT3 = t3ThreadId
-    ? t3ThreadId.startsWith("t3code:")
-      ? t3ThreadId
-      : `t3code:${t3ThreadId}`
-    : "";
   const value =
     explicit?.trim() ||
     process.env.NUNTIA_SESSION_ID?.trim() ||
-    normalizedT3 ||
     process.env.CODEX_THREAD_ID?.trim() ||
     process.env.CODEX_SESSION_ID?.trim() ||
     process.env.CLAUDE_SESSION_ID?.trim() ||
     process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
   if (!value) {
     throw new Error(
-      "session_id is required. Pass your current Conversation/Thread ID (e.g. from <user_information>, [Nuntia Identity], T3CODE_THREAD_ID, CODEX_THREAD_ID, or CLAUDE_SESSION_ID).",
+      "session_id is required. Pass your current Conversation/Thread ID (e.g. from <user_information>, [Nuntia Identity], CODEX_THREAD_ID, or CLAUDE_SESSION_ID).",
     );
   }
   return value;
@@ -196,14 +186,6 @@ async function main() {
     async ({ session_id, agent_kind }) => {
       try {
         const sid = resolveCallerSessionId(session_id);
-        if (
-          !relay.store.resolveOwnerPeerForProvider(sid) &&
-          (sid.startsWith("mcp:") ||
-            sid.startsWith("t3code:") ||
-            Boolean(process.env.T3CODE_THREAD_ID?.trim()))
-        ) {
-          relay.syncT3CodePeers();
-        }
         const info = relay.whoami(sid, (agent_kind ?? defaultAgent) as AgentKind);
         return textResult(info);
       } catch (err) {
@@ -251,7 +233,6 @@ async function main() {
     }) => {
       try {
         const sid = resolveCallerSessionId(session_id);
-        relay.syncT3CodePeers();
         const { agent_kind: kind, native_id: nativeId } =
           relay.resolvePeerIdentityForRegistration(sid, defaultAgent, {
             explicitAgentKind: agent_kind as AgentKind | undefined,
@@ -304,9 +285,6 @@ async function main() {
         if (!agent_kind || agent_kind === "claude") {
           relay.syncClaudePeers({ limit: 30, maxAgeHours: 168 });
         }
-        if (!agent_kind || agent_kind === "t3code") {
-          relay.syncT3CodePeers({ limit: 60 });
-        }
         const peers = relay.store.listPeers({
           agent_kind: agent_kind as AgentKind | undefined,
           project,
@@ -321,10 +299,6 @@ async function main() {
           peers: peers.map((p) => ({
             peer_id: p.peer_id,
             agent_kind: p.agent_kind,
-            hosted_provider:
-              typeof p.metadata.hostedProvider === "string"
-                ? p.metadata.hostedProvider
-                : undefined,
             native_id: p.native_id,
             project_name: p.project_name,
             alias: p.alias,
@@ -363,7 +337,7 @@ async function main() {
       to: z
         .string()
         .describe(
-          "Target peer: @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer; agy/t3 shorthands accepted), legacy @<project>/<alias> (rejected with a candidate list if several agents share it), unique @alias, canonical peer_id (antigravity:<uuid>), or unique native_id/prefix.",
+          "Target peer: @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer; agy shorthand accepted), legacy @<project>/<alias> (rejected with a candidate list if several agents share it), unique @alias, canonical peer_id (antigravity:<uuid>), or unique native_id/prefix.",
         ),
       subject: z.string().optional().describe("Concise subject line."),
       body: z
@@ -603,7 +577,7 @@ async function main() {
 
   server.tool(
     "nuntia_spawn",
-    "Start a brand-new conversation in Antigravity (own or any known project), Codex (a known project or a directory under the configured spawn.workspace_roots), Claude Code (same rule), or T3 Code (any T3 Code project, optionally specifying underlying provider & model), and hand it a lossless initial task via Nuntia.",
+    "Start a brand-new conversation in Antigravity (own or any known project), Codex (a known project or a directory under the configured spawn.workspace_roots), Claude Code (same rule), and hand it a lossless initial task via Nuntia.",
     {
       session_id: z
         .string()
@@ -632,10 +606,6 @@ async function main() {
         .string()
         .optional()
         .describe("Optional UI conversation title."),
-      provider: z
-        .string()
-        .optional()
-        .describe("For agent_kind='t3code': optional underlying provider instance ID (e.g. 'antigravity', 'codex', 'claude', 'grok'). Pass with model."),
       model: z
         .string()
         .optional()
@@ -674,7 +644,6 @@ async function main() {
       role,
       tags,
       title,
-      provider,
       model,
       effort,
       permission_mode,
@@ -696,7 +665,6 @@ async function main() {
           role,
           tags,
           title,
-          provider,
           model,
           effort: effort as ReasoningEffort | undefined,
           permission_mode: permission_mode as ClaudePermissionMode | undefined,

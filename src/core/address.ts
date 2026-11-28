@@ -1,12 +1,12 @@
 import { isAgentKind, type AgentKind } from "./types.js";
 
 /**
- * 地址里 agent 前缀的简写。输入时 `agy:`、`t3:` 和完整的 agent_kind 都认；
+ * 地址里 agent 前缀的简写。输入时 `agy:`、`t3:`（遗留，只用于解析旧地址）和完整的 agent_kind 都认；
  * 输出统一用完整的 agent_kind，和 peer_id 的前缀一致。
  */
 const ADDRESS_KIND_SHORTHANDS: Record<string, AgentKind> = {
   agy: "antigravity",
-  t3: "t3code",
+  t3: "t3code", // 遗留，只读
 };
 
 /**

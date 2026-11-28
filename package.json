@@ -33,9 +33,7 @@
     "uninstall:codex": "node scripts/uninstall-codex.mjs",
     "install:claude": "npm run build && node scripts/install-claude.mjs",
     "uninstall:claude": "node scripts/uninstall-claude.mjs",
-    "install:t3code": "npm run build && node scripts/install-t3code.mjs",
-    "uninstall:t3code": "node scripts/uninstall-t3code.mjs",
-    "install:all": "npm run build && node scripts/install-antigravity.mjs && node scripts/install-codex.mjs && node scripts/install-claude.mjs && node scripts/install-t3code.mjs",
+    "install:all": "npm run build && node scripts/install-antigravity.mjs && node scripts/install-codex.mjs && node scripts/install-claude.mjs",
     "package:agy": "npm run build && node scripts/package-agy-plugin.mjs"
   },
   "engines": {

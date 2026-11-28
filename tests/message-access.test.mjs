@@ -244,7 +244,6 @@ describe("M5: nuntia_list_peers 不暴露别的会话的输入", () => {
         ...process.env,
         NUNTIA_HOME: env.dir,
         NUNTIA_DB_PATH: env.dbPath,
-        T3CODE_HOME: path.join(env.dir, "empty-t3-home"),
       },
       stdio: ["pipe", "pipe", "pipe"],
     });

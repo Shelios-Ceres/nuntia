@@ -56,39 +56,13 @@ export function cleanWindowsExtendedPath(raw: string | null | undefined): string
   return cleaned;
 }
 
-export function isT3ShadowCodexHome(
-  candidatePath: string | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (!candidatePath?.trim()) return false;
-  const normalized = candidatePath.replace(/\\/g, "/").toLowerCase();
-  if (
-    normalized.includes("/providers/codex/") ||
-    normalized.includes("/.t3/userdata/providers/codex")
-  ) {
-    return true;
-  }
-  const isolation = env.T3CODE_PROVIDER_ISOLATION?.trim().toLowerCase();
-  if (isolation === "extensionoverlay" || isolation === "authoverlay") {
-    return true;
-  }
-  return false;
-}
-
 export function resolveCodexHome(
   overrideHome?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (overrideHome?.trim()) return path.resolve(overrideHome.trim());
-  const sharedHome = env.T3CODE_CODEX_SHARED_HOME?.trim();
-  if (sharedHome) return path.resolve(sharedHome);
   const envHome = env.CODEX_HOME?.trim();
-  if (envHome) {
-    if (isT3ShadowCodexHome(envHome, env)) {
-      return path.join(os.homedir(), ".codex");
-    }
-    return path.resolve(envHome);
-  }
+  if (envHome) return path.resolve(envHome);
   return path.join(os.homedir(), ".codex");
 }
 

@@ -15,7 +15,7 @@ Nuntia connects your Codex threads with other Codex threads and Antigravity conv
    - Optionally give your thread a memorable handle with `nuntia_register(session_id="<your thread id>", agent_kind="codex", alias="backend", role="...")`.
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
-   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`); `agy:`/`t3:` shorthands work; legacy `@Project/alias` is rejected with a candidate list when several agents share the alias; unique `@alias`, `peer_id` like `antigravity:<uuid>` or `codex:<uuid>`), `subject`, `body` (exact verbatim text), and optional `attachments` (file paths, line ranges, diffs, URLs).
+   - **Single target (`nuntia_send`)**: pass `session_id`, `to` (`@<agent>:<project>/<alias>` (e.g. `@claude:Nuntia/Nuntia-Lead`); `agy:` shorthand works; legacy `@Project/alias` is rejected with a candidate list when several agents share the alias; unique `@alias`, `peer_id` like `antigravity:<uuid>` or `codex:<uuid>`), `subject`, `body` (exact verbatim text), and optional `attachments` (file paths, line ranges, diffs, URLs).
    - **Group broadcast (`nuntia_broadcast`)**: target by `to: [...]`, `project`, `tag`, `agent_kind`, or `all: true` (plus optional `exclude`).
    - `delivery_mode`:
      - `"wake"` (default): actively wakes target (Codex via `codex queue` / `exec resume`; Antigravity via `Nuntia Dispatcher` Sidecar + `agentapi`).
@@ -25,10 +25,9 @@ Nuntia connects your Codex threads with other Codex threads and Antigravity conv
      - `false` (default): one-way non-realtime dispatch; channel closes on delivery, receiver only silently ACKs.
      - `true`: receiver should call `nuntia_reply` once with concrete results.
 
-3. **Start a new Codex, Antigravity, or T3 Code conversation (`nuntia_spawn`)**:
+3. **Start a new Codex or Antigravity conversation (`nuntia_spawn`)**:
    - Spawn a new **Codex** session in an allowed directory: `nuntia_spawn(session_id="...", agent_kind="codex", workspace_path="d:/YourProject", alias="...", model="gpt-6.2-astra", effort="high", prompt="...")` (`effort` supports `none|minimal|low|medium|high|xhigh|ultra|max`). Allowed spawn directories: already-known project directories, or anything under `spawn.workspace_roots` in `~/.nuntia/config.json` (other directories are rejected).
    - Spawn a new **Antigravity** session in any known project from `spawnable_projects`: `nuntia_spawn(session_id="...", agent_kind="antigravity", project="Nuntia", alias="...", prompt="...")`.
-   - Spawn a new **T3 Code** thread in any T3 Code project: `nuntia_spawn(session_id="...", agent_kind="t3code", project="Plugin", provider="codex", model="gpt-6.2-astra", prompt="...")`.
 
 4. **Receive & close out cleanly**:
    - If a pushed `[NUNTIA RELAY]` or `[NUNTIA SPAWN]` notice directs you to fetch the full payload, call `nuntia_get_message(session_id="<your thread id>", msg_id="...")` first.

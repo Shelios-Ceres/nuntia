@@ -56,7 +56,7 @@ if (!targetStat.isDirectory()) {
 const linkedChild = findLinkInside(targetPluginDir);
 if (linkedChild) {
   console.error(
-    `Refusing to remove ${targetPluginDir}: contains a symlink/junction (${linkedChild}). It looks managed by T3 Code or another tool.`,
+    `Refusing to remove ${targetPluginDir}: contains a symlink/junction (${linkedChild}). It looks managed by another tool.`,
   );
   process.exit(1);
 }
@@ -80,6 +80,3 @@ fs.cpSync(targetPluginDir, backupPluginDir, { recursive: true, dereference: fals
 fs.rmSync(targetPluginDir, { recursive: true, force: true });
 console.log(`Removed Nuntia Antigravity plugin: ${targetPluginDir}`);
 console.log(`Backup saved before removal at: ${backupPluginDir}`);
-console.log(
-  "Note: T3 Code's Antigravity profiles may contain links pointing at this plugin's dist; they are now dangling. Run `nuntia uninstall t3code` (or `npm run uninstall:t3code` in a source checkout) to clean them up.",
-);

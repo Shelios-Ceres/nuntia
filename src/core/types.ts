@@ -2,6 +2,7 @@ export const AGENT_KINDS = [
   "antigravity",
   "codex",
   "claude",
+  // 遗留，只读：T3 Code 适配已移除，线上库里还有这类旧 peer，读取和解析时不能报错；不再有任何写入、投递或 spawn。
   "t3code",
   "kimi",
   "cursor",
@@ -55,13 +56,6 @@ export function isClaudePermissionMode(
   value: string,
 ): value is ClaudePermissionMode {
   return (CLAUDE_PERMISSION_MODES as readonly string[]).includes(value);
-}
-
-export interface PeerBinding {
-  provider_kind: string;
-  provider_native_id: string;
-  owner_peer_id: string;
-  updated_at: string;
 }
 
 export type PeerStatus = "active" | "idle" | "offline";

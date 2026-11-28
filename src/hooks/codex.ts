@@ -28,51 +28,9 @@ function registerCodexFromHook(
     input.session_id?.trim() ||
     process.env.CODEX_THREAD_ID?.trim() ||
     process.env.CODEX_SESSION_ID?.trim();
-  const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
-  if (!sessionId && !envT3ThreadId) return null;
+  if (!sessionId) return null;
 
   const cwd = cleanWindowsExtendedPath(input.cwd ?? null);
-
-  // Zero-latency promotion when running inside a T3 Code hosted Codex thread
-  if (envT3ThreadId) {
-    const owner = store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: envT3ThreadId,
-      workspace_path: cwd,
-      cwd,
-      last_user_input: input.prompt ?? undefined,
-      model: input.model ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "codex",
-        hostedNativeId: sessionId ?? null,
-      },
-    });
-    if (sessionId && sessionId !== envT3ThreadId) {
-      store.upsertPeerBinding("codex", sessionId, owner.peer_id);
-    }
-    return owner;
-  }
-
-  // If this Codex thread is hosted inside a T3 Code thread, promote identity to `t3code:<appThreadId>`
-  const t3Owner = sessionId
-    ? store.resolveOwnerPeerForProvider(sessionId, "codex")
-    : null;
-  if (t3Owner) {
-    return store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: t3Owner.native_id,
-      last_user_input: input.prompt ?? undefined,
-      model: input.model ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "codex",
-        hostedNativeId: sessionId,
-      },
-    });
-  }
-
-  if (!sessionId) return null;
 
   const peer = store.upsertPeer({
     agent_kind: "codex",

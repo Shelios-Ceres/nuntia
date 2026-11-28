@@ -6,13 +6,10 @@ import { fileURLToPath } from "node:url";
 import {
   discoverClaudeSessions,
   discoverCodexThreads,
-  discoverT3CodeState,
   getNuntiaBlobsDir,
   getNuntiaDbPath,
   getNuntiaHome,
   isDispatcherAlive,
-  isIsolatedAntigravityEnv,
-  isT3ShadowCodexHome,
   NuntiaRelay,
   readDispatcherHeartbeat,
   readLiveClaudeSessions,
@@ -22,8 +19,6 @@ import {
   resolveClaudeJsonPath,
   resolveCodexBin,
   resolveCodexHome,
-  resolveT3Cmd,
-  resolveT3Home,
   verifyMessageIntegrity,
   writeDispatcherHeartbeat,
   type AgentKind,
@@ -34,13 +29,12 @@ import {
 
 /**
  * 必须带值的 flag：一律吃掉下一个 token（哪怕它以 -- 开头），值缺失就报错。
- * 布尔 flag（--force、--all、--sync、--requires-reply、--include-hosted）不在此列，
- * 保留原来的解析方式（`install --force t3code` 依赖它）。
+ * 布尔 flag（--force、--all、--sync、--requires-reply）不在此列，保留原来的解析方式。
  */
 const VALUE_FLAGS = new Set([
   "body", "prompt", "subject", "note", "title", "topic", "role", "summary",
   "from", "to", "msg", "session", "alias", "project", "workspace", "agent",
-  "mode", "thread", "tags", "tag", "provider", "model", "effort",
+  "mode", "thread", "tags", "tag", "model", "effort",
   "permission-mode", "query", "limit", "hours", "interval", "exclude",
 ]);
 
@@ -85,7 +79,6 @@ function parseArgs(argv: string[]): {
 
 /**
  * 开闸前检查各宿主已安装的副本是不是新版本（看打包后的代码里有没有闸门索引名）。
- * T3 Code 的副本分散在各个 profile 里，这里不查，需要人工确认。
  */
 /** Antigravity 插件目录，和 scripts/install-antigravity.mjs 一致：认 NUNTIA_GEMINI_HOME。 */
 function antigravityPluginDir(): string {
@@ -127,11 +120,10 @@ Usage:
   nuntia register --session <id> [--agent antigravity] [--project name] [--alias name] [--topic text] [--role text]
   nuntia send --from <session> --to <alias|peer_id> --body <text> [--subject text] [--mode wake|queue|interrupt] [--requires-reply]
   nuntia broadcast --from <session> [--to @a,@b] [--project name] [--tag name] [--agent antigravity] [--all] [--exclude @x] --body <text> [--subject text] [--mode wake|queue|interrupt]
-  nuntia spawn --from <session> [--agent antigravity|codex|claude|t3code] [--project name] [--workspace dir] [--alias name] [--title text] [--provider name] [--model name] [--effort none|minimal|low|medium|high|xhigh|ultra|max] [--permission-mode acceptEdits|auto|bypassPermissions|manual|dontAsk|plan] --prompt <text> [--requires-reply]
+  nuntia spawn --from <session> [--agent antigravity|codex|claude] [--project name] [--workspace dir] [--alias name] [--title text] [--model name] [--effort none|minimal|low|medium|high|xhigh|ultra|max] [--permission-mode acceptEdits|auto|bypassPermissions|manual|dontAsk|plan] --prompt <text> [--requires-reply]
   nuntia reply --from <session> --msg <msg_id> --body <text>
   nuntia sync-codex [--limit 30] [--hours 168]
   nuntia sync-claude [--limit 30] [--hours 168]
-  nuntia sync-t3code [--limit 60]
   nuntia inbox --session <id> [--all]
   nuntia get <msg_id>
   nuntia thread <thread_id>
@@ -139,21 +131,21 @@ Usage:
   nuntia flush [--agent antigravity]
   nuntia watch-dispatch [--agent antigravity] [--interval 400]
   nuntia aliases agent-scoped [on [--force]|off|status]
-  nuntia install <claude|codex|antigravity|t3code|all> [--force]   (--force: t3code only, write into panel-managed profiles)
-  nuntia uninstall <claude|codex|antigravity|t3code|all>
+  nuntia install <claude|codex|antigravity|all>
+  nuntia uninstall <claude|codex|antigravity|all>
   nuntia doctor
 
-Addresses: @<agent>:<project>/<alias> (e.g. @claude:Nuntia/Nuntia-Lead; agy/t3 shorthands accepted).
+Addresses: @<agent>:<project>/<alias> (e.g. @claude:Nuntia/Nuntia-Lead; agy shorthand accepted).
 "aliases agent-scoped on" lets different agents share an alias in one project. Turn it on only after
-every host (Claude, Antigravity, Codex, T3 Code) runs this version; older builds would silently rename
+every host (Claude, Antigravity, Codex) runs this version; older builds would silently rename
 or misroute same-named peers. "on" checks the Claude, Codex and Antigravity copies first;
-T3 Code copies are not checked, and neither are processes still running old code: restart every
+processes still running old code are not checked: restart every
 host (and its MCP server / dispatcher) after reinstalling. Addresses in the new format are emitted by
 upgraded hosts regardless of this gate, so upgrade all hosts together.
 `);
 }
 
-const INSTALL_HOSTS = ["antigravity", "codex", "claude", "t3code"] as const;
+const INSTALL_HOSTS = ["antigravity", "codex", "claude"] as const;
 
 /**
  * `nuntia install|uninstall <host>`：调用包里的 scripts/(un)install-<host>.mjs，
@@ -161,7 +153,7 @@ const INSTALL_HOSTS = ["antigravity", "codex", "claude", "t3code"] as const;
  * 返回进程退出码。
  */
 function runHostInstaller(action: "install" | "uninstall", hostArg: string | undefined, extraArgs: string[] = []): number {
-  const host = (hostArg ?? "").trim().toLowerCase().replace(/^agy$/, "antigravity").replace(/^t3$/, "t3code");
+  const host = (hostArg ?? "").trim().toLowerCase().replace(/^agy$/, "antigravity");
   const hosts: readonly string[] = host === "all" ? INSTALL_HOSTS : [host];
   if (!host || hosts.some((h) => !(INSTALL_HOSTS as readonly string[]).includes(h))) {
     console.error(`Usage: nuntia ${action} <${[...INSTALL_HOSTS, "all"].join("|")}>`);
@@ -203,14 +195,8 @@ async function main(): Promise<void> {
   }
 
   if (command === "install" || command === "uninstall") {
-    // parseArgs 会把 `--force t3code` 里的 t3code 当成 --force 的值，这里还原成 host
     let host = positionals[0];
-    let force = flags.force === true || flags.force === "true";
-    if (typeof flags.force === "string" && flags.force !== "true" && flags.force !== "false") {
-      if (!host) host = flags.force;
-      force = true;
-    }
-    process.exitCode = runHostInstaller(command, host, force ? ["--force"] : []);
+    process.exitCode = runHostInstaller(command, host);
     return;
   }
 
@@ -297,53 +283,6 @@ async function main(): Promise<void> {
       maxAgeHours: 168,
     });
 
-    const t3Home = resolveT3Home();
-    const t3Cmd = resolveT3Cmd();
-    const t3State = discoverT3CodeState({ limit: 60 });
-    const t3AgyRoot = path.join(t3Home, "userdata", "providers", "antigravity");
-    const t3IsolatedProfiles = fs.existsSync(t3AgyRoot)
-      ? fs
-          .readdirSync(t3AgyRoot, { withFileTypes: true })
-          .filter((e) => e.isDirectory())
-          .map((e) => {
-            const profileDir = path.join(t3AgyRoot, e.name);
-            const cfgDir = path.join(profileDir, "config");
-            const pluginsDir = path.join(cfgDir, "plugins");
-            const nuntiaPluginDir = path.join(pluginsDir, "nuntia");
-            const manifestPath = path.join(profileDir, ".t3-extensions-manifest.json");
-            const managedByPanel = fs.existsSync(manifestPath);
-            let panelNuntiaView: string | null = null;
-            if (managedByPanel) {
-              try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
-                  pluginViews?: Record<string, { kind?: string }>;
-                };
-                panelNuntiaView = manifest?.pluginViews?.nuntia?.kind ?? null;
-              } catch {
-                panelNuntiaView = null;
-              }
-            }
-            const installed = fs.existsSync(path.join(nuntiaPluginDir, "plugin.json"));
-            const isSymlink =
-              (fs.existsSync(pluginsDir) && fs.lstatSync(pluginsDir).isSymbolicLink()) ||
-              (fs.existsSync(nuntiaPluginDir) &&
-                fs.lstatSync(nuntiaPluginDir).isSymbolicLink());
-            return {
-              profile: e.name.slice(0, 12),
-              nuntia_plugin_installed: installed,
-              managed_by_t3_panel: managedByPanel,
-              t3_panel_nuntia_view:
-                panelNuntiaView ??
-                (installed
-                  ? isSymlink
-                    ? "junction"
-                    : "unmanaged-legacy-copy"
-                  : "not-mounted"),
-              is_symlink: isSymlink,
-            };
-          })
-      : [];
-
     console.log(
       JSON.stringify(
         {
@@ -358,7 +297,6 @@ async function main(): Promise<void> {
             plugin_installed: fs.existsSync(path.join(pluginDir, "plugin.json")),
             dispatcher_alive: isDispatcherAlive("antigravity"),
             dispatcher_heartbeat: readDispatcherHeartbeat("antigravity"),
-            isolated_antigravity_env: isIsolatedAntigravityEnv(),
             env_agentapi_exe: Boolean(process.env.ANTIGRAVITY_AGENTAPI_EXE),
             env_conversation_id: process.env.ANTIGRAVITY_CONVERSATION_ID ?? null,
             agentapi_command: agentApiInv.command,
@@ -370,7 +308,6 @@ async function main(): Promise<void> {
           },
           codex: {
             home: codexHome,
-            shadow_home_detected: isT3ShadowCodexHome(process.env.CODEX_HOME),
             bin: resolveCodexBin(),
             mcp_installed: /\[mcp_servers\.nuntia\]/.test(codexConfigText),
             hooks_installed: codexHooksText.includes("codex-hook-runner.mjs"),
@@ -399,16 +336,6 @@ async function main(): Promise<void> {
             ).length,
             env_session_id: process.env.CLAUDE_SESSION_ID ?? null,
             env_agent_id: process.env.CLAUDE_AGENT_ID ?? null,
-          },
-          t3code: {
-            home: t3Home,
-            cli: t3Cmd.command,
-            cli_exists: t3Cmd.exists,
-            statev2_db_exists: fs.existsSync(path.join(t3Home, "userdata", "statev2.sqlite")),
-            projects_count: t3State.projects.length,
-            active_threads_count: t3State.threads.length,
-            provider_bindings_count: t3State.bindings.length,
-            isolated_antigravity_profiles: t3IsolatedProfiles,
           },
         },
         null,
@@ -457,14 +384,10 @@ async function main(): Promise<void> {
       if (!agentFilter || agentFilter === "claude") {
         relay.syncClaudePeers({ limit: 30, maxAgeHours: 168 });
       }
-      if (!agentFilter || agentFilter === "t3code") {
-        relay.syncT3CodePeers({ limit: 60 });
-      }
       const peers = relay.store.listPeers({
         agent_kind: agentFilter,
         project: typeof flags.project === "string" ? flags.project : undefined,
         query: typeof flags.query === "string" ? flags.query : undefined,
-        include_hosted: Boolean(flags["include-hosted"]),
       });
       console.log(JSON.stringify({ count: peers.length, peers }, null, 2));
       return;
@@ -486,31 +409,11 @@ async function main(): Promise<void> {
       return;
     }
 
-    if (command === "sync-t3code") {
-      const limit = Number(typeof flags.limit === "string" ? flags.limit : 60) || 60;
-      const res = relay.syncT3CodePeers({ limit });
-      console.log(
-        JSON.stringify(
-          {
-            projects_count: res.projects.length,
-            threads_count: res.peers.length,
-            bindings_count: res.bindings_count,
-            projects: res.projects,
-            peers: res.peers,
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-
     if (command === "projects") {
       if (flags.sync) {
         await relay.syncAntigravityProjects();
         relay.syncCodexPeers({ limit: 40, maxAgeHours: 336 });
         relay.syncClaudePeers({ limit: 40, maxAgeHours: 336 });
-        relay.syncT3CodePeers({ limit: 60 });
       }
       const projects = relay.store.listProjects(
         typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined,
@@ -549,7 +452,6 @@ async function main(): Promise<void> {
         role: typeof flags.role === "string" ? flags.role : undefined,
         tags,
         title: typeof flags.title === "string" ? flags.title : undefined,
-        provider: typeof flags.provider === "string" ? flags.provider : undefined,
         model: typeof flags.model === "string" ? flags.model : undefined,
         effort: typeof flags.effort === "string" ? (flags.effort as ReasoningEffort) : undefined,
         permission_mode:
@@ -568,9 +470,6 @@ async function main(): Promise<void> {
     if (command === "register") {
       const session = String(
         flags.session ||
-          (process.env.T3CODE_THREAD_ID
-            ? `t3code:${process.env.T3CODE_THREAD_ID}`
-            : "") ||
           process.env.CODEX_THREAD_ID ||
           process.env.ANTIGRAVITY_CONVERSATION_ID ||
           "",
@@ -578,7 +477,6 @@ async function main(): Promise<void> {
       if (!session) throw new Error("Missing --session <id>");
       const explicitAgent =
         typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined;
-      relay.syncT3CodePeers();
       const { agent_kind: kind, native_id: nativeId } =
         relay.resolvePeerIdentityForRegistration(session, "antigravity", {
           explicitAgentKind: explicitAgent,
@@ -769,12 +667,6 @@ async function main(): Promise<void> {
         typeof flags.agent === "string"
           ? (flags.agent as AgentKind)
           : "antigravity";
-      if (agent === "antigravity" && isIsolatedAntigravityEnv()) {
-        console.log(
-          "[nuntia-dispatcher] detected T3-isolated Antigravity profile; exiting so only the host Antigravity sidecar dispatches.",
-        );
-        return;
-      }
       const intervalMs = Math.max(
         150,
         Number(typeof flags.interval === "string" ? flags.interval : 400) || 400,

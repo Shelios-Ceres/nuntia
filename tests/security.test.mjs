@@ -1,6 +1,6 @@
 // 安全修复 S1–S7 的测试：命令注入、id 校验、外壳解析、thread_id、LIKE 转义。
 // 约定：所有 NuntiaStore 都用临时 dbPath；子进程环境里 NUNTIA_HOME / NUNTIA_DB_PATH 指向临时目录；
-// 不启动真实的 agentapi / claude / codex / t3，全部用 node 脚本加外壳替身。
+// 不启动真实的 agentapi / claude / codex，全部用 node 脚本加外壳替身。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,7 +19,6 @@ import {
   parseWindowsShim,
   resolveAgentApiCommand,
   SAFE_THREAD_ID_RE,
-  T3CodeAdapter,
 } from "../dist/core.mjs";
 
 const IS_WIN = process.platform === "win32";
@@ -33,7 +32,7 @@ function mkTemp(prefix = "nuntia-sec-") {
 }
 
 const savedEnv = {};
-const ENV_KEYS = ["NUNTIA_HOME", "NUNTIA_DB_PATH", "T3CODE_HOME", "ANTIGRAVITY_LS_ADDRESS"];
+const ENV_KEYS = ["NUNTIA_HOME", "NUNTIA_DB_PATH", "ANTIGRAVITY_LS_ADDRESS"];
 let isolatedHome;
 
 before(() => {
@@ -41,7 +40,6 @@ before(() => {
   isolatedHome = mkTemp("nuntia-sec-home-");
   process.env.NUNTIA_HOME = isolatedHome;
   process.env.NUNTIA_DB_PATH = path.join(isolatedHome, "nuntia.db");
-  delete process.env.T3CODE_HOME;
   // 这些测试要真的走到“恢复已退出会话”的命令行校验和执行，临时目录里的配置打开 delivery.allow_headless_resume
   fs.writeFileSync(
     path.join(isolatedHome, "config.json"),
@@ -60,7 +58,7 @@ after(() => {
 
 /**
  * 建一个假外部程序：node 脚本负责记录收到的参数 / 环境 / stdin，.bat/.cmd 外壳指向它。
- * kind: agy | t3 | claude；mode: shim（可被解析，直调）| cmd（含 %~dp0，解析不了，退回 cmd.exe）
+ * kind: agy | claude；mode: shim（可被解析，直调）| cmd（含 %~dp0，解析不了，退回 cmd.exe）
  */
 function makeFake(kind, mode) {
   const dir = mkTemp();
@@ -81,7 +79,6 @@ prev.push({
   args,
   stdin,
   electron: process.env.ELECTRON_RUN_AS_NODE ?? null,
-  t3Launcher: process.env.T3CODE_DESKTOP_CLI_LAUNCHER ?? null,
   agyProject: process.env.ANTIGRAVITY_PROJECT_ID ?? null,
 });
 fs.writeFileSync(capturePath, JSON.stringify(prev), "utf8");
@@ -93,8 +90,6 @@ if (${JSON.stringify(kind)} === "agy") {
   } else {
     console.log("sent");
   }
-} else if (${JSON.stringify(kind)} === "t3") {
-  console.log(JSON.stringify({ threadId: "t3-new-thread" }));
 } else {
   console.log(JSON.stringify({ type: "system", subtype: "init" }));
   console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
@@ -111,31 +106,6 @@ process.exit(0);
     const target = mode === "shim" ? `"${script}"` : `"%~dp0cap.mjs"`;
     // 真实 agentapi.bat 的形式：一行 `"<exe>" agentapi %*`；这里用 node 加脚本代替 exe
     fs.writeFileSync(shimPath, `@echo off\r\n"${node}" ${target} agentapi %*\r\n`, "utf8");
-  } else if (kind === "t3") {
-    shimPath = path.join(dir, "t3.cmd");
-    const target = mode === "shim" ? `"${script}"` : `"%~dp0cap.mjs"`;
-    // 真实 t3.cmd 的形式（见 notes 里的方案），exe 换成 node
-    fs.writeFileSync(
-      shimPath,
-      [
-        "@echo off",
-        "rem Written by T3 Code: runs the desktop app's bundled t3 CLI.",
-        "setlocal EnableExtensions DisableDelayedExpansion",
-        `set "T3CODE_CLI_PATH=${shimPath}"`,
-        `if not defined T3CODE_HOME set "T3CODE_HOME=${dir}"`,
-        'set "ELECTRON_RUN_AS_NODE=1"',
-        'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
-        `if exist "${node}" goto run`,
-        "echo T3 Code has moved or been removed. 1>&2",
-        "exit /b 127",
-        ":run",
-        `"${node}" ${target} %*`,
-        'set "t3_exit=%ERRORLEVEL%"',
-        "exit /b %t3_exit%",
-        "",
-      ].join("\r\n"),
-      "utf8",
-    );
   } else {
     shimPath = path.join(dir, "claude.cmd");
     const target = mode === "shim" ? `"${script}"` : `"%~dp0cap.mjs"`;
@@ -195,7 +165,7 @@ const EVIL = (marker) => ({
 
 describe("validate: assertSafeId / assertSafeModel", () => {
   it("接受正常 id，拒绝元字符、空值、超长和以 - 开头的值", () => {
-    for (const ok of ["abc", "a1", "9f8e7d6c-1111-4222-8333-444455556666", "thr_0001_ab", "t3:thread.1-a"]) {
+    for (const ok of ["abc", "a1", "9f8e7d6c-1111-4222-8333-444455556666", "thr_0001_ab", "s1:thread.1-a"]) {
       assert.equal(assertSafeId(ok, { forCmd: true }), ok);
       assert.equal(assertSafeId(ok, { forCmd: false }), ok);
     }
@@ -246,49 +216,49 @@ describe("validate: parseWindowsShim", () => {
     assert.deepEqual(parseWindowsShim(bat), { command: exe, prefixArgs: ["agentapi"], env: {} });
   });
 
-  it("解析 t3.cmd 的真实格式：环境变量、if not defined、带空格的 exe 路径、跳过 goto/echo/exit", () => {
+  it("解析带 set / if not defined / goto 的 .cmd 外壳：环境变量、if not defined、带空格的 exe 路径、跳过 goto/echo/exit", () => {
     const dir = mkTemp();
-    const exeDir = path.join(dir, "Program Files", "t3code");
+    const exeDir = path.join(dir, "Program Files", "tool");
     fs.mkdirSync(exeDir, { recursive: true });
-    const exe = path.join(exeDir, "T3 Code (Beta).exe");
+    const exe = path.join(exeDir, "Tool App.exe");
     fs.writeFileSync(exe, "");
     const bin = path.join(exeDir, "bin.mjs");
-    const cmd = path.join(dir, "t3.cmd");
+    const cmd = path.join(dir, "tool.cmd");
     const body = [
       "@echo off",
-      "rem Written by T3 Code: runs the desktop app's bundled t3 CLI.",
+      "rem Launcher written by a desktop app.",
       "setlocal EnableExtensions DisableDelayedExpansion",
-      `set "T3CODE_CLI_PATH=${cmd}"`,
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${dir}"`,
+      `set "TOOL_CLI_PATH=${cmd}"`,
+      `if not defined TOOL_HOME set "TOOL_HOME=${dir}"`,
       'set "ELECTRON_RUN_AS_NODE=1"',
-      'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
+      'set "TOOL_LAUNCHER=1"',
       `if exist "${exe}" goto run`,
-      "echo T3 Code has moved or been removed. Open the app once to update this command. 1>&2",
+      "echo The app has moved or been removed. 1>&2",
       "exit /b 127",
       ":run",
       `"${exe}" "${bin}" %*`,
-      'set "t3_exit=%ERRORLEVEL%"',
-      "exit /b %t3_exit%",
+      'set "tool_exit=%ERRORLEVEL%"',
+      "exit /b %tool_exit%",
       "",
     ].join("\r\n");
     fs.writeFileSync(cmd, body);
 
-    // 环境里没有 T3CODE_HOME：if not defined 生效
+    // 环境里没有 TOOL_HOME：if not defined 生效
     const noHome = parseWindowsShim(cmd, { env: {}, platform: "win32" });
     assert.deepEqual(noHome, {
       command: exe,
       prefixArgs: [bin],
       env: {
-        T3CODE_CLI_PATH: cmd,
-        T3CODE_HOME: dir,
+        TOOL_CLI_PATH: cmd,
+        TOOL_HOME: dir,
         ELECTRON_RUN_AS_NODE: "1",
-        T3CODE_DESKTOP_CLI_LAUNCHER: "1",
+        TOOL_LAUNCHER: "1",
       },
     });
 
-    // 环境里已有 T3CODE_HOME（大小写不敏感）：不再覆盖
-    const withHome = parseWindowsShim(cmd, { env: { t3code_home: "D:\\mine" }, platform: "win32" });
-    assert.equal(withHome.env.T3CODE_HOME, undefined);
+    // 环境里已有 TOOL_HOME（大小写不敏感）：不再覆盖
+    const withHome = parseWindowsShim(cmd, { env: { tool_home: "D:\\mine" }, platform: "win32" });
+    assert.equal(withHome.env.TOOL_HOME, undefined);
     assert.equal(withHome.env.ELECTRON_RUN_AS_NODE, "1");
   });
 
@@ -441,89 +411,6 @@ describe("S1/S4 Antigravity：push / spawn / inspectPeer", () => {
     );
     assert.match(notice, /thread_id=abcPATHd ;/);
     assert.equal(/[&"%]/.test(notice), false);
-  });
-});
-
-describe("S2/S4 T3 Code：push / spawn", () => {
-  it("外壳可解析：恶意 native_id / 项目 id / model 拒绝，不执行", winOnly, async () => {
-    const fake = makeFake("t3", "shim");
-    const adapter = new T3CodeAdapter({ t3Cmd: fake.shimPath, t3Home: fake.dir, timeoutMs: 15_000 });
-    for (const [name, evil] of Object.entries(EVIL(fake.marker))) {
-      const res = await adapter.push(makePeer("t3code", evil), makeMessage(), null);
-      assert.equal(res.ok, false, `push ${name}`);
-      assert.match(res.error, /Invalid native_id/);
-      const sp = await adapter.spawn({
-        native_project_id: evil,
-        message: makeMessage(),
-        fromPeer: null,
-        project_name: "proj",
-      });
-      assert.equal(sp.ok, false, `spawn project ${name}`);
-      const sp2 = await adapter.spawn({
-        native_project_id: "11111111-2222-4333-8444-555555555555",
-        model: evil,
-        message: makeMessage(),
-        fromPeer: null,
-        project_name: "proj",
-      });
-      assert.equal(sp2.ok, false, `spawn model ${name}`);
-    }
-    assert.equal(fake.markerExists(), false);
-    assert.equal(fake.calls().length, 0);
-  });
-
-  it("外壳可解析：合法 id（含 %3A）直调 exe，带上外壳 set 的环境变量，正文走 stdin", winOnly, async () => {
-    const fake = makeFake("t3", "shim");
-    const adapter = new T3CodeAdapter({ t3Cmd: fake.shimPath, t3Home: fake.dir, timeoutMs: 15_000 });
-    const res = await adapter.push(makePeer("t3code", "thread%3Adelegated%3Aabc"), makeMessage(), null);
-    assert.equal(res.ok, true, res.error);
-    const call = fake.calls()[0];
-    assert.deepEqual(call.args.slice(0, 4), ["thread", "send", "thread%3Adelegated%3Aabc", "-"]);
-    assert.equal(call.electron, "1", "外壳里 set 的 ELECTRON_RUN_AS_NODE 要带上");
-    assert.equal(call.t3Launcher, "1");
-    assert.match(call.stdin, /^\[NUNTIA RELAY\]\nmsg_id: /, "正文仍是完整信封，走 stdin");
-
-    const proj = "11111111-2222-4333-8444-555555555555";
-    const sp = await adapter.spawn({
-      native_project_id: proj,
-      model: "gpt-5.5",
-      title: "t&itle",
-      message: makeMessage(),
-      fromPeer: null,
-      project_name: "proj",
-    });
-    assert.equal(sp.ok, true, sp.error);
-    assert.equal(sp.native_id, "t3-new-thread");
-    const spawnCall = fake.calls().at(-1);
-    assert.equal(spawnCall.args.includes(proj), true);
-    assert.equal(spawnCall.args[spawnCall.args.indexOf("--model") + 1], "gpt-5.5");
-    assert.match(spawnCall.stdin, /\[NUNTIA SPAWN\]/);
-  });
-
-  it("外壳解析不了、退回 cmd.exe：严格校验，%3A 也拒绝；合法 id 通过", winOnly, async () => {
-    const fake = makeFake("t3", "cmd");
-    const adapter = new T3CodeAdapter({ t3Cmd: fake.shimPath, t3Home: fake.dir, timeoutMs: 15_000 });
-    for (const [name, evil] of Object.entries(EVIL(fake.marker))) {
-      const res = await adapter.push(makePeer("t3code", evil), makeMessage(), null);
-      assert.equal(res.ok, false, `push ${name}`);
-    }
-    const pct = await adapter.push(makePeer("t3code", "thread%3Aabc"), makeMessage(), null);
-    assert.equal(pct.ok, false);
-    // workspace_path 回退时，cmd 元字符同样拒绝
-    const sp = await adapter.spawn({
-      native_project_id: "",
-      workspace_path: `D:\\x&echo PWNED>${fake.marker}`,
-      message: makeMessage(),
-      fromPeer: null,
-      project_name: "proj",
-    });
-    assert.equal(sp.ok, false);
-    assert.equal(fake.markerExists(), false);
-    assert.equal(fake.calls().length, 0);
-
-    const okPush = await adapter.push(makePeer("t3code", "thread-abc-1"), makeMessage(), null);
-    assert.equal(okPush.ok, true, okPush.error);
-    assert.equal(fake.calls()[0].args[2], "thread-abc-1");
   });
 });
 

@@ -181,7 +181,7 @@ describe("spawn workspace: unconditional deny list", () => {
   });
 });
 
-describe("spawn workspace: deny list applies to Antigravity and T3 Code too", () => {
+describe("spawn workspace: deny list applies to Antigravity too", () => {
   function makeAdapter(kind, calls) {
     return {
       kind,
@@ -203,34 +203,26 @@ describe("spawn workspace: deny list applies to Antigravity and T3 Code too", ()
     process.env.NUNTIA_HOME = relayHome;
     const store = new NuntiaStore({ dbPath: path.join(relayHome, "nuntia.db"), blobsDir: path.join(relayHome, "blobs") });
     const agyCalls = [];
-    const t3Calls = [];
     const relay = new NuntiaRelay({
       store,
-      adapters: new AdapterRegistry([makeAdapter("antigravity", agyCalls), makeAdapter("t3code", t3Calls)]),
+      adapters: new AdapterRegistry([makeAdapter("antigravity", agyCalls)]),
     });
     try {
       const lead = relay.registerPeer({ agent_kind: "claude", native_id: "lead-1", project_name: "Lead", alias: "Lead" });
       store.upsertProject({ project_name: "AgyBad", agent_kind: "antigravity", native_project_id: "agy-uuid-1", workspace_path: path.join(home, ".claude", "sub") });
-      store.upsertProject({ project_name: "T3Bad", agent_kind: "t3code", native_project_id: "t3-proj-1", workspace_path: path.join(home, ".t3") });
       store.upsertProject({ project_name: "AgyOk", agent_kind: "antigravity", native_project_id: "agy-uuid-2", workspace_path: path.join(home, "work") });
-      store.upsertProject({ project_name: "T3Ok", agent_kind: "t3code", native_project_id: "t3-proj-2", workspace_path: path.join(home, "work") });
       const msgsBefore = store.db.prepare("SELECT COUNT(*) AS c FROM messages").get().c;
 
       await assert.rejects(relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "antigravity", project: "AgyBad", prompt: "x" }), /refused: it is the Claude config directory/);
-      await assert.rejects(relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "t3code", project: "T3Bad", prompt: "x" }), /refused: it is T3CODE_HOME/);
       // 显式传入的 workspace_path 也要查（即使项目本身没问题）
       await assert.rejects(relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "antigravity", project: "AgyOk", workspace_path: home, prompt: "x" }), /home directory/);
-      await assert.rejects(relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "t3code", project: "T3Ok", workspace_path: path.join(home, ".codex"), prompt: "x" }), /CODEX_HOME/);
       assert.equal(store.db.prepare("SELECT COUNT(*) AS c FROM messages").get().c, msgsBefore);
-      assert.equal(agyCalls.length + t3Calls.length, 0);
+      assert.equal(agyCalls.length, 0);
 
       // 没有目录限制清单以外的限制：不是已知项目、不在 roots 里也照常 spawn
       const ok1 = await relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "antigravity", project: "AgyOk", prompt: "go" });
-      const ok2 = await relay.spawn({ from_peer_id: lead.peer_id, agent_kind: "t3code", project: "T3Ok", prompt: "go" });
       assert.equal(ok1.succeeded, true);
-      assert.equal(ok2.succeeded, true);
       assert.equal(agyCalls.length, 1);
-      assert.equal(t3Calls.length, 1);
     } finally {
       store.close();
       useDefaultLayout();

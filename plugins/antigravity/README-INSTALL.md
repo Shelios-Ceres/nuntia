@@ -69,5 +69,5 @@
   - 打开任意对话让终端环境检查 `node ~/.gemini/config/plugins/nuntia/dist/cli.mjs doctor`，看 `dispatcher_alive` 是否为 `true`；如果 Sidecar 没启动，确认插件已开启并重启 Antigravity，或按工具返回的 `flush_command` 手动执行一次唤醒。
   - **macOS 注意**：如果从 Finder 打开 Antigravity 且本机系统 `node` 版本低于 `24`（例如 Homebrew 旧版 Node 20）可能导致 hooks 报找不到 `node:sqlite`，建议升级到 Node 24（`brew install node`）并重启 Antigravity。
 - **重名报错怎么办？**
-  - Nuntia 的地址是 `@<agent>:<项目名>/<别名>`，例如 `@antigravity:ProjectB/reviewer`、`@claude:ProjectB/reviewer`（`agy:`、`t3:` 简写也可以）。别名在“同一项目、同一 agent”内唯一：不同项目可以用同一个别名；同一项目里的不同 agent 要先执行 `nuntia aliases agent-scoped on` 打开闸门（默认关）才能用同一个别名。
+  - Nuntia 的地址是 `@<agent>:<项目名>/<别名>`，例如 `@antigravity:ProjectB/reviewer`、`@claude:ProjectB/reviewer`（`agy:` 简写也可以）。别名在“同一项目、同一 agent”内唯一：不同项目可以用同一个别名；同一项目里的不同 agent 要先执行 `nuntia aliases agent-scoped on` 打开闸门（默认关）才能用同一个别名。
   - 只写 `@reviewer`，或者用旧写法 `@ProjectB/reviewer`，命中多个会话时会拒绝发送并列出候选；改用带 agent 的完整地址即可精确投递。

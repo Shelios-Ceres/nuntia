@@ -100,52 +100,10 @@ function registerClaudeFromHook(
 ): Peer | null {
   const sessionId =
     input.session_id?.trim() || env.CLAUDE_SESSION_ID?.trim() || "";
-  const envT3ThreadId = env.T3CODE_THREAD_ID?.trim();
-  if (!sessionId && !envT3ThreadId) return null;
+  if (!sessionId) return null;
 
   const cwd = cleanWindowsExtendedPath(input.cwd ?? null);
   const promptText = input.prompt ?? input.user_prompt ?? undefined;
-
-  // Zero-latency promotion when running inside a T3 Code hosted Claude thread
-  if (envT3ThreadId) {
-    const owner = store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: envT3ThreadId,
-      workspace_path: cwd,
-      cwd,
-      last_user_input: promptText,
-      model: input.model ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "claude",
-        hostedNativeId: sessionId || null,
-      },
-    });
-    if (sessionId && sessionId !== envT3ThreadId) {
-      store.upsertPeerBinding("claude", sessionId, owner.peer_id);
-    }
-    return owner;
-  }
-
-  // Promote if pre-bound to a T3 Code owner thread
-  const t3Owner = sessionId
-    ? store.resolveOwnerPeerForProvider(sessionId, "claude")
-    : null;
-  if (t3Owner) {
-    return store.upsertPeer({
-      agent_kind: "t3code",
-      native_id: t3Owner.native_id,
-      last_user_input: promptText,
-      model: input.model ?? undefined,
-      status,
-      metadata: {
-        hostedProvider: "claude",
-        hostedNativeId: sessionId,
-      },
-    });
-  }
-
-  if (!sessionId) return null;
 
   const peer = store.upsertPeer({
     agent_kind: "claude",

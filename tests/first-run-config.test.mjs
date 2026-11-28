@@ -112,7 +112,7 @@ describe("nuntia install/uninstall CLI", () => {
       env: { ...process.env, NUNTIA_HOME: path.join(base, "cli-home") },
     });
     assert.equal(r.status, 2);
-    assert.match(r.stderr, /Usage: nuntia install <antigravity\|codex\|claude\|t3code\|all>/);
+    assert.match(r.stderr, /Usage: nuntia install <antigravity\|codex\|claude\|all>/);
   });
 
   it("explains itself when run from a host's installed copy (no scripts/ next to dist/)", async () => {

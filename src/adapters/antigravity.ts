@@ -150,32 +150,6 @@ export function resolveAgentApiCommand(
   return { isWindowsBat: false, command: "agentapi", prefixArgs: [], exists: false };
 }
 
-export function isIsolatedAntigravityEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (env.T3CODE_THREAD_ID?.trim()) return true;
-  if (env.T3CODE_PROVIDER_ISOLATION?.trim()) return true;
-
-  const pathCandidates = [
-    env.ANTIGRAVITY_APP_DATA_DIR,
-    env.GEMINI_HOME,
-    env.GEMINI_CLI_HOME,
-    env.ANTIGRAVITY_HOME,
-  ];
-  for (const candidate of pathCandidates) {
-    if (!candidate) continue;
-    const normalized = candidate.replace(/\\/g, "/").toLowerCase();
-    if (
-      normalized.includes("/providers/antigravity/") ||
-      normalized.includes("/antigravity-acp") ||
-      normalized.includes("/.t3/")
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export class AntigravityAdapter implements AgentAdapter {
   readonly kind = "antigravity" as const;
   private readonly overrideCmd?: string;
@@ -190,10 +164,6 @@ export class AntigravityAdapter implements AgentAdapter {
     if (peer.agent_kind !== "antigravity") return false;
     if (peer.native_id.trim().length === 0) return false;
     if (this.overrideCmd) return true;
-    // Never push directly to an isolated T3 Code Antigravity ACP Language Server:
-    // its ANTIGRAVITY_LS_ADDRESS only knows T3-private sessions, so main Antigravity
-    // conversations would be silently swallowed instead of queued for the host sidecar.
-    if (isIsolatedAntigravityEnv()) return false;
     // agentapi requires ANTIGRAVITY_LS_ADDRESS to reach the Antigravity Language Server.
     // When unavailable (e.g., inside an isolated MCP server process), return false so
     // the relay leaves the message cleanly queued for the sidecar dispatcher or CLI flush.
@@ -286,7 +256,6 @@ export class AntigravityAdapter implements AgentAdapter {
 
   canSpawn(): boolean {
     if (this.overrideCmd) return true;
-    if (isIsolatedAntigravityEnv()) return false;
     return Boolean(process.env.ANTIGRAVITY_LS_ADDRESS);
   }
 
@@ -403,9 +372,6 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   async inspectPeer(nativeId: string): Promise<Record<string, unknown> | null> {
-    if (!this.overrideCmd && isIsolatedAntigravityEnv()) {
-      return null;
-    }
     const inv = resolveAgentApiCommand(this.overrideCmd);
     try {
       assertSafeId(nativeId, { forCmd: viaCmd(inv), label: "native_id" });

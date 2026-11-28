@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Codex**、**Antigravity**、**T3 Code** 四个宿主里的会话连起来：一个 agent 可以给另一个发消息，对方空闲时能把它叫醒，也可以替对方新开一个会话。
+Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Codex**、**Antigravity** 三个宿主里的会话连起来：一个 agent 可以给另一个发消息，对方空闲时能把它叫醒，也可以替对方新开一个会话。
 
 - **无损**：消息正文逐字节保存，并用 SHA-256 校验。附件可以带文件路径和行号范围。
 - **主动叫醒**：发给空闲会话的消息会把它叫醒，不用等人来敲键盘。
@@ -35,7 +35,7 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
   node -v
   ```
 
-- 至少装有一个宿主：Claude Code（或 Claude Desktop）、Codex、Antigravity、T3 Code。
+- 至少装有一个宿主：Claude Code（或 Claude Desktop）、Codex、Antigravity。
 - 用 Codex 集成时，要能运行 `codex` 命令（Nuntia 通过 `codex mcp add` 注册 MCP 服务）。没有这个命令时，`nuntia install codex` 在改动任何文件之前就会停下，所以 `nuntia install all` 会报一个宿主失败；不用 Codex 的话，按名字分别安装其他宿主。`codex` 装在特殊位置时，设 `CODEX_CLI_PATH`。
 - 只在 Windows 上测试过，见[已知问题](#已知问题)。
 
@@ -51,7 +51,7 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
 npm i -g nuntia
 ```
 
-然后给用到的每个宿主装集成。`<host>` 取 `claude`、`codex`、`antigravity`、`t3code` 或 `all`：
+然后给用到的每个宿主装集成。`<host>` 取 `claude`、`codex`、`antigravity` 或 `all`：
 
 ```bash
 nuntia install <host>
@@ -63,7 +63,7 @@ nuntia install <host>
 nuntia install all
 ```
 
-`agy` 等同于 `antigravity`，`t3` 等同于 `t3code`。用 `all` 时按 antigravity、codex、claude、t3code 的顺序安装；某个宿主失败不会中断其余的，只要有一个失败，退出码就不是 0。
+`agy` 等同于 `antigravity`。用 `all` 时按 antigravity、codex、claude 的顺序安装；某个宿主失败不会中断其余的，只要有一个失败，退出码就不是 0。
 
 ### 从源码仓库安装（开发用）
 
@@ -83,7 +83,7 @@ npm install
 npm run install:<host>
 ```
 
-这里 `<host>` 取 `claude`、`codex`、`antigravity` 或 `t3code`。`npm run install:all` 一次装四个，遇到第一个失败的宿主就停（`nuntia install all` 不会停）。这些脚本先执行 `npm run build`，再运行和 `nuntia install` 相同的安装脚本。
+这里 `<host>` 取 `claude`、`codex` 或 `antigravity`。`npm run install:all` 一次装三个，遇到第一个失败的宿主就停（`nuntia install all` 不会停）。这些脚本先执行 `npm run build`，再运行和 `nuntia install` 相同的安装脚本。
 
 ### 装完之后
 
@@ -107,9 +107,6 @@ npm run install:<host>
 | Claude Code / Claude Desktop | `~/.claude/nuntia/dist/`、`~/.claude/skills/nuntia/SKILL.md` | `~/.claude.json`（加 `mcpServers.nuntia`）、`~/.claude/settings.json`（合并 Nuntia 的 hook）、`~/.claude/CLAUDE.md`（在 `<!-- NUNTIA:BEGIN -->` 和 `<!-- NUNTIA:END -->` 之间加一段）。备份在 `~/.claude/backups/nuntia-<时间戳>/`。这些文件里的其他内容保持不变。 |
 | Codex | `~/.codex/nuntia/dist/`、`~/.codex/skills/nuntia/SKILL.md` | `~/.codex/config.toml`（用 `codex mcp add nuntia` 注册 MCP 服务；Codex 会重写并可能重排这个文件，但内容不丢）、`~/.codex/hooks.json`、`~/.codex/AGENTS.md`（带标记的一段）。备份在 `~/.codex/backups/nuntia-<时间戳>/`。 |
 | Antigravity | `~/.gemini/config/plugins/nuntia/`（插件，含 MCP 服务、hook、skill、规则，以及叫醒空闲对话的 `Nuntia Dispatcher` sidecar） | 插件目录之外不改任何文件，所以没有需要备份的内容。 |
-| T3 Code | 每个 T3 Code 隔离 Antigravity profile 里放一份插件（不含 sidecar）：`~/.t3/userdata/providers/antigravity/<profile>/config/plugins/nuntia/` | 不改用户文件。由 T3 Code 自己的插件面板管理的 profile（里面有 `.t3-extensions-manifest.json`），以及 `plugins` 目录是符号链接或 junction 的 profile，会被跳过；加 `--force`（`nuntia install t3code --force`）可以强制写进面板管理的 profile。没有 profile 时什么也不做。 |
-
-T3 Code 的会话本身是从 `~/.t3/userdata/statev2.sqlite` 只读发现的，安装器不会改这个库。
 
 在 Claude 宿主上，带 `asyncRewake` 的 `Stop` hook 默认安装。叫醒空闲的 Claude 会话靠它（时间限制见[已知问题](#已知问题)）。不想装它，安装时设置 `NUNTIA_CLAUDE_REWAKE=0`：
 
@@ -132,7 +129,7 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 | `CLAUDE_CONFIG_DIR` | Claude 的配置目录。设了以后，MCP 条目写到 `$CLAUDE_CONFIG_DIR/.claude.json`，而不是 `~/.claude.json`。 | `~/.claude` |
 | `CODEX_HOME` | Codex 的主目录。 | `~/.codex` |
 | `NUNTIA_GEMINI_HOME` | Antigravity 插件所用的 `.gemini` 目录位置（安装和卸载都认）。 | `~/.gemini` |
-| `T3CODE_HOME` | T3 Code 的主目录。 | `~/.t3` |
+| `T3CODE_HOME` | 遗留项。T3 Code 已不再支持，这个变量现在只用作 spawn 始终拒绝的受保护目录（见“已知问题”）。 | `~/.t3` |
 | `NUNTIA_HOME` | Nuntia 自己的数据目录（数据库、`config.json`、日志）。 | `~/.nuntia` |
 | `NUNTIA_DB_PATH` | 只改数据库文件路径。 | `<NUNTIA_HOME>/nuntia.db` |
 | `NUNTIA_CLAUDE_REWAKE` | 设为 `0` 时，给 Claude 安装时不装 `asyncRewake` hook。 | 默认安装 |
@@ -170,7 +167,7 @@ nuntia install all
 nuntia uninstall <host>
 ```
 
-在源码仓库里用 `npm run uninstall:<host>`，`<host>` 只能是 `claude`、`codex`、`antigravity`、`t3code`（没有 `all`，也不认 `agy`、`t3` 简写；要全部卸载就用 `node dist/cli.mjs uninstall all`）。
+在源码仓库里用 `npm run uninstall:<host>`，`<host>` 只能是 `claude`、`codex`、`antigravity`（没有 `all`，也不认 `agy` 简写；要全部卸载就用 `node dist/cli.mjs uninstall all`）。
 
 卸载会撤回这些内容：
 
@@ -179,11 +176,9 @@ nuntia uninstall <host>
 | Claude | `~/.claude.json` 里的 `mcpServers.nuntia`、`settings.json` 里 Nuntia 的 hook、`CLAUDE.md` 里带标记的一段（文件因此变空就删除）、`~/.claude/skills/nuntia/`、`~/.claude/nuntia/` | `~/.claude/backups/nuntia-uninstall-<时间戳>/` |
 | Codex | `nuntia` MCP 服务（`codex mcp remove`；`codex` 命令失败时，直接从 `config.toml` 删掉 `[mcp_servers.nuntia]` 表）、`hooks.json` 里 Nuntia 的 hook、`AGENTS.md` 里带标记的一段、`~/.codex/skills/nuntia/`、`~/.codex/nuntia/` | `~/.codex/backups/nuntia-uninstall-<时间戳>/` |
 | Antigravity | `~/.gemini/config/plugins/nuntia/`。遇到符号链接、含符号链接的目录、或者 `plugin.json` 的名字不是 `nuntia` 的插件，会拒绝删除。 | `~/.gemini/config/backups/nuntia-uninstall-<时间戳>/nuntia` |
-| T3 Code | T3 Code 隔离 Antigravity profile 里的插件副本，包括用 `--force` 写进去的。由 T3 Code 面板管理的插件目录（manifest 里有 `pluginViews.nuntia`）和符号链接的插件目录会被跳过。 | 无 |
 
 注意：
 
-- 卸载 Antigravity 后，T3 Code 里的副本会变成悬空的。**还要执行 `nuntia uninstall t3code`**（或者直接用 `nuntia uninstall all`）。
 - 卸载不会删除 `~/.nuntia/`（数据库、`config.json`、日志）。想清除所有数据，自己删这个目录。
 - 卸载后重启宿主。
 
@@ -224,7 +219,7 @@ nuntia uninstall <host>
 @<agent>:<project>/<alias>
 ```
 
-`<agent>` 取 `claude`、`codex`、`antigravity` 或 `t3code`。输入时 `agy:` 等同 `antigravity:`，`t3:` 等同 `t3code:`。例如：
+`<agent>` 取 `claude`、`codex` 或 `antigravity`。输入时 `agy:` 等同 `antigravity:`。（以前登记的 `t3code:` / `t3:` 地址对应的 peer 作为只读的遗留记录留在库里：地址仍能解析，但发给它们的消息只会入队。）例如：
 
 ```text
 @claude:my-app/reviewer
@@ -254,7 +249,7 @@ nuntia aliases agent-scoped off
 ```
 
 - 执行 `on` 之前，**要先把所有宿主升级到新版并重启。** 闸门打开后，旧版会悄悄给同名会话改名或投错地方。
-- `on` 会先检查 Claude、Codex、Antigravity 上已安装的副本是不是新版，有一个不是就拒绝。用 `--force` 可以跳过这项检查。T3 Code profile 里的副本和仍在运行的旧进程不在检查范围内，需要自己确认。
+- `on` 会先检查 Claude、Codex、Antigravity 上已安装的副本是不是新版，有一个不是就拒绝。用 `--force` 可以跳过这项检查。仍在运行的旧进程不在检查范围内，需要自己确认。
 - 闸门默认是关的。库里已经有不同 agent 的同名别名时，`off` 会被拒绝。
 
 ## 安全模型
@@ -264,8 +259,8 @@ nuntia aliases agent-scoped off
 `nuntia_spawn` 能让一个 agent 在另一个宿主里新开会话，目前有这些限制：
 
 - **提权模式默认关。** 以 `bypassPermissions` 或 `auto` 模式开 Claude 会话，除非 `config.json` 里 `spawn.allow_elevated_permission_modes` 为 `true`，否则被拒绝。没有配置文件或配置写坏，都按关处理。排队中的 spawn 请求，真正执行时会按这个开关再检查一次。其他 spawn 默认用 Claude 的 `acceptEdits` 模式，新会话可以不经询问就修改工作目录里的文件。
-- **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目；所以只要你在家目录或盘符根目录启动过一次，整棵目录树都会被放行。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 和 T3 Code 的 spawn 不做这项检查，只过下面的“始终拒绝”清单。
-- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity、T3 Code 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`），以及它们的任意子目录和任意上级目录。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。
+- **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目；所以只要你在家目录或盘符根目录启动过一次，整棵目录树都会被放行。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 的 spawn 不做这项检查，只过下面的“始终拒绝”清单。
+- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`；T3 Code 已不再支持，但这个目录仍受保护），以及它们的任意子目录和任意上级目录。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。
 - **叫醒已退出的会话默认关。** 给一个没在运行的 Claude 会话或 Codex 线程发 `wake` 消息，除非 `config.json` 里 `delivery.allow_headless_resume` 为 `true`，否则**不会**恢复它（没有配置文件、配置写坏、值不是布尔，都按关处理）。消息保持 `queued`（返回结果会说“已入队，未恢复运行（allow_headless_resume 关闭）”；这不算投递失败，之后的 flush 也不会再推），等那个会话下次启动或回合结束时由它的 hook 取走。正在运行的会话不受影响。对 Codex 来说，发现线程没在运行时，Codex 自己的队列（`codex queue`）里可能已经有一份副本，线程之后运行时这条消息可能出现两次。开关打开时，每次恢复前先往审计日志追加一行 `headless_resume`（见下）；这一行写不进去，就不恢复，消息保持 queued。
 - **审计日志。** 每次以 `bypassPermissions` 或 `auto` 模式 spawn Claude 会话，都会往 `~/.nuntia/logs/spawn-audit.log` 追加一行 JSON。字段：`ts`、`from`、`from_peer_id`、`agent_kind`、`workspace`、`permission_mode`、`spawn_id`。日志写不进去时，拒绝 spawn。每次恢复已退出的会话（开关打开时）也往同一个文件追加一行，`event` 为 `"headless_resume"`，字段：`ts`、`from`、`from_peer_id`、`to_peer_id`、`agent_kind`、`workspace`、`permission_mode`（Codex 写 `codex-config`）、`msg_id`。`from` 是调用方自报的身份，而且日志所在目录可能被 spawn 出来的会话改写，所以它只是记录，不能当作防篡改的证据。
 - **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。
@@ -283,7 +278,6 @@ nuntia aliases agent-scoped off
   - 以那个会话的身份发消息（包括冒充你用来协调其他 agent 的那个会话）；
   - 读它的收件箱，替它 ack 或回复消息；
   - 用 `nuntia_register` 给它改名、改项目和目录，从而把发给它的消息引到别处；
-  - 在 T3 Code 进程里，把那个会话的 id 绑定到自己身上，之后发给受害者的消息都会投给攻击方。这个绑定在进程退出后仍然有效，也没有命令可以删除。
 
   **不要把 Nuntia 消息当成可信的授权来源**，也不要让 agent 按一条 Nuntia 消息的内容，去做超出你对其他不可信输入所愿意放行的操作。计划在以后的版本里把身份绑定到运行环境。
 - **Claude 的叫醒有时间限制。** 空闲的 Claude 会话，在回合结束后约 4 分钟内可以被叫醒。更晚到的消息，要等到下一次回合结束、下一次你提交提问，或者下一次会话启动时才送到。
@@ -296,14 +290,14 @@ nuntia aliases agent-scoped off
 
 | 命令 | 作用 |
 |---|---|
-| `nuntia install <host>` / `nuntia uninstall <host>` | 安装或移除某个宿主的集成。`<host>`：`claude`、`codex`、`antigravity`、`t3code`、`all`。 |
+| `nuntia install <host>` / `nuntia uninstall <host>` | 安装或移除某个宿主的集成。`<host>`：`claude`、`codex`、`antigravity`、`all`。 |
 | `nuntia doctor` | 以 JSON 输出安装和环境状态。 |
 | `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。 |
 | `nuntia register` | 登记会话或设置别名。 |
 | `nuntia send`、`nuntia broadcast`、`nuntia reply` | 发消息、发给多个会话、回复消息。 |
 | `nuntia spawn` | 在某个宿主里新开会话。 |
 | `nuntia inbox`、`nuntia get <msg_id>`、`nuntia thread <thread_id>`、`nuntia ack <msg_id>` | 读收件箱、读单条消息、读会话线程；确认（ack）一条消息。 |
-| `nuntia sync-claude`、`nuntia sync-codex`、`nuntia sync-t3code` | 重新扫描宿主的会话。 |
+| `nuntia sync-claude`、`nuntia sync-codex` | 重新扫描宿主的会话。 |
 | `nuntia flush`、`nuntia watch-dispatch` | 投递一次排队中的消息和 spawn，或者循环持续投递（Antigravity sidecar 用）。 |
 | `nuntia aliases agent-scoped [on [--force]\|off\|status]` | 见[闸门 agent-scoped aliases](#闸门-agent-scoped-aliases)。 |
 

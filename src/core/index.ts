@@ -8,7 +8,6 @@ export * from "./relay.js";
 export * from "./validate.js";
 export {
   AntigravityAdapter,
-  isIsolatedAntigravityEnv,
   resolveAgentApiCommand,
   type AgentApiInvocation,
 } from "../adapters/antigravity.js";
@@ -32,15 +31,8 @@ export {
   CodexAdapter,
   cleanWindowsExtendedPath,
   discoverCodexThreads,
-  isT3ShadowCodexHome,
   resolveCodexBin,
   resolveCodexHome,
 } from "../adapters/codex.js";
-export {
-  T3CodeAdapter,
-  discoverT3CodeState,
-  resolveT3Cmd,
-  resolveT3Home,
-} from "../adapters/t3code.js";
 export { AdapterRegistry } from "../adapters/registry.js";
 export * from "./audit.js";

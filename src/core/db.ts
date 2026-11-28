@@ -22,7 +22,6 @@ import {
   type Message,
   type MessageStatus,
   type Peer,
-  type PeerBinding,
   type PeerStatus,
   type ProjectRecord,
   type ReasoningEffort,
@@ -177,7 +176,6 @@ function deriveTopicFromInput(raw?: string | null): string | null {
 
 function defaultAliasBase(agentKind: AgentKind): string {
   if (agentKind === "antigravity") return "agy";
-  if (agentKind === "t3code") return "t3";
   return agentKind;
 }
 
@@ -313,19 +311,6 @@ export class NuntiaStore {
 
       CREATE INDEX IF NOT EXISTS idx_spawn_requests_status
         ON spawn_requests(agent_kind, status, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS peer_bindings (
-        provider_kind TEXT NOT NULL,
-        provider_native_id TEXT NOT NULL,
-        owner_peer_id TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (provider_kind, provider_native_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_peer_bindings_native
-        ON peer_bindings(provider_native_id);
-      CREATE INDEX IF NOT EXISTS idx_peer_bindings_owner
-        ON peer_bindings(owner_peer_id);
     `);
 
     this.migratePeersTableIfNeeded();
@@ -666,17 +651,8 @@ export class NuntiaStore {
         .prepare(`SELECT * FROM peers WHERE project_lower = ? AND alias_lower = ?`)
         .all(proj, alias) as Record<string, unknown>[];
     }
-    // 托管的 provider 行提升成它的 T3 owner；提升后正好一个人才算认出来
-    const distinct = new Map<string, Peer>();
-    for (const r of rows) {
-      const peer = this.rowToPeer(r);
-      const resolved =
-        peer.agent_kind === "t3code"
-          ? peer
-          : (this.resolveOwnerPeerForProvider(peer.native_id, peer.agent_kind) ?? peer);
-      distinct.set(resolved.peer_id, resolved);
-    }
-    return distinct.size === 1 ? [...distinct.values()][0] : null;
+    // 精确匹配到正好一个才算认出来
+    return rows.length === 1 ? this.rowToPeer(rows[0]) : null;
   }
 
   /**
@@ -947,10 +923,6 @@ export class NuntiaStore {
       .prepare(`SELECT * FROM peers WHERE native_id = ? ORDER BY last_seen_at DESC`)
       .all(trimmed) as Record<string, unknown>[];
     if (rows.length === 1) return this.rowToPeer(rows[0]);
-    if (rows.length > 1) {
-      const t3Row = rows.find((r) => String(r.agent_kind) === "t3code");
-      if (t3Row) return this.rowToPeer(t3Row);
-    }
     return null;
   }
 
@@ -969,31 +941,13 @@ export class NuntiaStore {
     if (!raw) return null;
     const stripped = raw.replace(/^@+/, "");
 
-    const promoteIfHosted = (peer: Peer | null): Peer | null => {
-      if (!peer || peer.agent_kind === "t3code") return peer;
-      const owner = this.resolveOwnerPeerForProvider(
-        peer.native_id,
-        peer.agent_kind,
-      );
-      return owner ?? peer;
-    };
-
-    // 托管去重：T3 Code 托管的 provider peer 会提升成它的 T3 owner；提升后是同一个 peer 的只算一个候选。
-    // 去重后正好一个就投给它，多于一个就报错并列出候选，不乱投。
+    // 正好一个候选就投给它，多于一个就报错并列出候选，不乱投。
     const pickUnique = (
       rows: Record<string, unknown>[],
       ambiguityMessage: (candidates: string) => string,
     ): Peer | null => {
       if (rows.length === 0) return null;
-      const byPeerId = new Map<string, Peer>();
-      for (const r of rows) {
-        const promoted = promoteIfHosted(this.rowToPeer(r));
-        if (promoted && !byPeerId.has(promoted.peer_id)) {
-          byPeerId.set(promoted.peer_id, promoted);
-        }
-      }
-      if (byPeerId.size === 1) return [...byPeerId.values()][0];
-      if (byPeerId.size === 0) return null;
+      if (rows.length === 1) return this.rowToPeer(rows[0]);
       throw new Error(ambiguityMessage(this.formatCandidateList(rows)));
     };
 
@@ -1031,13 +985,9 @@ export class NuntiaStore {
       return null;
     }
 
-    // 2. Exact canonical peer_id (also promotes hosted provider IDs to their owning T3 Code peer)
+    // 2. Exact canonical peer_id
     const byId = this.getPeerById(stripped);
-    if (byId) return promoteIfHosted(byId);
-
-    // 2b. Direct provider binding lookup (even if underlying provider wasn't registered as standalone peer)
-    const boundOwner = this.resolveOwnerPeerForProvider(stripped);
-    if (boundOwner) return boundOwner;
+    if (byId) return byId;
 
     // 3. Legacy scoped project/alias without agent (e.g. "my-app/reviewer" or "@backend/agy-1").
     //    Different agents may share an alias in one project; if so, refuse and list candidates.
@@ -1075,18 +1025,14 @@ export class NuntiaStore {
       }
     }
 
-    const hostedIds = this.listHostedProviderPeerIds();
-
-    // 4. Exact unscoped alias across projects and agents (filter out hosted duplicates first)
+    // 4. Exact unscoped alias across projects and agents
     const byAliasAll = this.db
       .prepare(
         `SELECT * FROM peers WHERE alias_lower = ? ORDER BY last_seen_at DESC`,
       )
       .all(stripped.toLowerCase()) as Record<string, unknown>[];
-    // 先滤掉被 T3 托管的 provider 行（它们在 list_peers 里也看不到）；只剩托管行时再提升成 owner 去重。
-    const byAlias = byAliasAll.filter((r) => !hostedIds.has(String(r.peer_id)));
     const aliasPeer = pickUnique(
-      byAlias.length > 0 ? byAlias : byAliasAll,
+      byAliasAll,
       (c) =>
         `Ambiguous alias "@${stripped}" matches several peers: ${c}. Use "@<agent>:<project>/${stripped}" or the full peer_id to address accurately.`,
     );
@@ -1098,7 +1044,7 @@ export class NuntiaStore {
         `SELECT * FROM peers WHERE native_id = ? ORDER BY last_seen_at DESC`,
       )
       .all(stripped) as Record<string, unknown>[];
-    if (byNative.length === 1) return promoteIfHosted(this.rowToPeer(byNative[0]));
+    if (byNative.length === 1) return this.rowToPeer(byNative[0]);
     if (byNative.length > 1) {
       throw new Error(
         `Ambiguous native_id "${stripped}" matches multiple peers: ${this.formatCandidateList(byNative)}`,
@@ -1112,14 +1058,12 @@ export class NuntiaStore {
           `SELECT * FROM peers WHERE native_id LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
         )
         .all(`${escapeLike(stripped)}%`, `${escapeLike(stripped.toLowerCase())}%`) as Record<string, unknown>[];
-      const prefixRows = prefixAll.filter((r) => !hostedIds.has(String(r.peer_id)));
-      if (prefixRows.length === 1) return this.rowToPeer(prefixRows[0]);
-      if (prefixRows.length > 1) {
+      if (prefixAll.length === 1) return this.rowToPeer(prefixAll[0]);
+      if (prefixAll.length > 1) {
         throw new Error(
-          `Ambiguous target "${query}" matches multiple peers: ${this.formatCandidateList(prefixRows)}. Specify "@<agent>:<project>/<alias>" or the full peer_id.`,
+          `Ambiguous target "${query}" matches multiple peers: ${this.formatCandidateList(prefixAll)}. Specify "@<agent>:<project>/<alias>" or the full peer_id.`,
         );
       }
-      if (prefixAll.length === 1) return promoteIfHosted(this.rowToPeer(prefixAll[0]));
     }
 
     return null;
@@ -1131,7 +1075,6 @@ export class NuntiaStore {
     workspace_contains?: string;
     query?: string;
     limit?: number;
-    include_hosted?: boolean;
     /** query 只搜项目、别名、role、summary、peer_id，不搜可能含用户输入的 topic、last_user_input */
     public_fields_only?: boolean;
   }): Peer[] {
@@ -1173,19 +1116,13 @@ export class NuntiaStore {
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const limit = Math.max(1, Math.min(filter?.limit ?? 50, 200));
-    const fetchLimit = filter?.include_hosted ? limit : Math.min(limit * 2 + 20, 400);
-    params.push(fetchLimit);
+    params.push(limit);
 
     const rows = this.db
       .prepare(`SELECT * FROM peers ${where} ORDER BY last_seen_at DESC LIMIT ?`)
       .all(...params) as Record<string, unknown>[];
 
-    let peers = rows.map((r) => this.rowToPeer(r));
-    if (!filter?.include_hosted) {
-      const hostedIds = this.listHostedProviderPeerIds();
-      peers = peers.filter((p) => !hostedIds.has(p.peer_id));
-    }
-    return peers.slice(0, limit);
+    return rows.map((r) => this.rowToPeer(r));
   }
 
   ensureThread(params: {
@@ -1909,101 +1846,5 @@ export class NuntiaStore {
       )
       .run(error, now, spawnId);
     return this.getSpawnRequest(spawnId)!;
-  }
-
-  upsertPeerBinding(
-    providerKind: string,
-    providerNativeId: string,
-    ownerPeerId: string,
-  ): PeerBinding {
-    const kind = providerKind.trim().toLowerCase();
-    const nativeId = providerNativeId.trim();
-    if (nativeId.includes("/")) {
-      throw new Error(
-        `"${nativeId}" is not a provider conversation ID (IDs never contain "/").`,
-      );
-    }
-    const now = nowIso();
-    this.db
-      .prepare(
-        `INSERT INTO peer_bindings (provider_kind, provider_native_id, owner_peer_id, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(provider_kind, provider_native_id) DO UPDATE SET
-           owner_peer_id = excluded.owner_peer_id,
-           updated_at = excluded.updated_at`,
-      )
-      .run(kind, nativeId, ownerPeerId, now);
-    return {
-      provider_kind: kind,
-      provider_native_id: nativeId,
-      owner_peer_id: ownerPeerId,
-      updated_at: now,
-    };
-  }
-
-  resolveOwnerPeerForProvider(
-    sessionOrPeerId: string,
-    providerKindHint?: string,
-  ): Peer | null {
-    const raw = sessionOrPeerId.trim().replace(/^@+/, "");
-    if (!raw) return null;
-
-    let kind = providerKindHint?.trim().toLowerCase() || "";
-    let nativeId = raw;
-    const parsed = parseCanonicalPeerId(raw);
-    if (parsed) {
-      if (parsed.agent_kind === "t3code") {
-        return this.getPeerById(canonicalPeerId("t3code", parsed.native_id));
-      }
-      kind = parsed.agent_kind;
-      nativeId = parsed.native_id;
-    } else if (!kind) {
-      const directT3 = this.getPeerById(canonicalPeerId("t3code", raw));
-      if (directT3) return directT3;
-    }
-
-    const row = kind
-      ? (this.db
-          .prepare(
-            `SELECT owner_peer_id FROM peer_bindings WHERE provider_kind = ? AND provider_native_id = ? LIMIT 1`,
-          )
-          .get(kind, nativeId) as { owner_peer_id?: string } | undefined)
-      : (this.db
-          .prepare(
-            `SELECT owner_peer_id FROM peer_bindings WHERE provider_native_id = ? ORDER BY updated_at DESC LIMIT 1`,
-          )
-          .get(nativeId) as { owner_peer_id?: string } | undefined);
-
-    if (!row?.owner_peer_id) return null;
-    return this.getPeerById(row.owner_peer_id);
-  }
-
-  listHostedProviderPeerIds(): Set<string> {
-    const rows = this.db
-      .prepare(`SELECT provider_kind, provider_native_id FROM peer_bindings`)
-      .all() as Array<{ provider_kind: string; provider_native_id: string }>;
-    const set = new Set<string>();
-    for (const r of rows) {
-      set.add(`${r.provider_kind}:${r.provider_native_id}`);
-    }
-    return set;
-  }
-
-  listPeerBindings(ownerPeerId?: string): PeerBinding[] {
-    const rows = ownerPeerId
-      ? (this.db
-          .prepare(
-            `SELECT * FROM peer_bindings WHERE owner_peer_id = ? ORDER BY updated_at DESC`,
-          )
-          .all(ownerPeerId) as Record<string, unknown>[])
-      : (this.db
-          .prepare(`SELECT * FROM peer_bindings ORDER BY updated_at DESC`)
-          .all() as Record<string, unknown>[]);
-    return rows.map((r) => ({
-      provider_kind: String(r.provider_kind),
-      provider_native_id: String(r.provider_native_id),
-      owner_peer_id: String(r.owner_peer_id),
-      updated_at: String(r.updated_at),
-    }));
   }
 }

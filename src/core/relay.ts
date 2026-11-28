@@ -9,7 +9,6 @@ import {
   cleanWindowsExtendedPath,
   discoverCodexThreads,
 } from "../adapters/codex.js";
-import { discoverT3CodeState } from "../adapters/t3code.js";
 import { AdapterRegistry } from "../adapters/registry.js";
 import {
   canonicalPeerId,
@@ -78,6 +77,15 @@ export const DELIVERY_LEASE_MS = 2 * 60 * 1000;
 
 const DEFAULT_MAX_THREAD_HOPS = Number(process.env.NUNTIA_MAX_HOPS ?? 8) || 8;
 
+/** T3 Code 支持已移除：t3code 只是库里遗留的旧 peer，只读；任何写入、spawn、以它的身份发消息都拒绝。 */
+function assertNotLegacyT3(agentKind: AgentKind | undefined): void {
+  if (agentKind === "t3code") {
+    throw new Error(
+      'T3 Code support has been removed: "t3code" peers are legacy and read-only (they cannot be registered, spawned, or used as a sender).',
+    );
+  }
+}
+
 export class NuntiaRelay {
   readonly store: NuntiaStore;
   readonly adapters: AdapterRegistry;
@@ -97,6 +105,7 @@ export class NuntiaRelay {
   }
 
   registerPeer(input: UpsertPeerInput): Peer {
+    assertNotLegacyT3(input.agent_kind);
     return this.store.upsertPeer(input);
   }
 
@@ -128,47 +137,9 @@ export class NuntiaRelay {
     const parsed = parseCanonicalPeerId(sid);
 
     // 1. Canonical peer_id (`<AgentKind>:<native_id>`)
-    if (parsed) {
-      if (parsed.agent_kind !== "t3code") {
-        const hostedOwner = this.store.resolveOwnerPeerForProvider(
-          parsed.native_id,
-          parsed.agent_kind,
-        );
-        if (hostedOwner) {
-          return { agent_kind: "t3code", native_id: hostedOwner.native_id };
-        }
-      }
-      return parsed;
-    }
+    if (parsed) return parsed;
 
-    // 2. Hosted provider UUID or bare T3 Code thread ID (e.g. `mcp:<uuid>`) already known as a T3 owner/binding
-    const hostedOwner = this.store.resolveOwnerPeerForProvider(sid);
-    if (hostedOwner) {
-      return { agent_kind: "t3code", native_id: hostedOwner.native_id };
-    }
-
-    // 3. Bare T3 Code MCP thread ID (`mcp:<uuid>`) even before statev2.sqlite sync
-    if (sid.startsWith("mcp:")) {
-      return { agent_kind: "t3code", native_id: sid };
-    }
-
-    // 4. Zero-latency T3CODE_THREAD_ID env promotion for hosted provider UUIDs or raw T3 thread IDs
-    const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
-    if (envT3ThreadId) {
-      const ownerPeerId = canonicalPeerId("t3code", envT3ThreadId);
-      if (sid !== envT3ThreadId) {
-        const providerKind =
-          options?.explicitAgentKind && options.explicitAgentKind !== "t3code"
-            ? options.explicitAgentKind
-            : defaultAgent !== "t3code"
-              ? defaultAgent
-              : "antigravity";
-        this.store.upsertPeerBinding(providerKind, sid, ownerPeerId);
-      }
-      return { agent_kind: "t3code", native_id: envT3ThreadId };
-    }
-
-    // 5. Existing peer with exact native_id when caller didn't force a different explicit kind
+    // 2. Existing peer with exact native_id when caller didn't force a different explicit kind
     if (!options?.explicitAgentKind) {
       const existingByNative = this.store.getPeerByNativeId(sid);
       if (existingByNative) {
@@ -193,8 +164,8 @@ export class NuntiaRelay {
       );
     }
 
-    // 地址（新旧格式都算，会话 ID 永远不含 "/"）只按精确匹配认人，并且排在 T3 托管和 peer_id 逻辑之前：
-    // 否则会被写成 provider binding、按 peer_id 自动注册出幽灵 peer，或按前缀把别人认成自己。
+    // 地址（新旧格式都算，会话 ID 永远不含 "/"）只按精确匹配认人，并且排在 peer_id 逻辑之前：
+    // 否则会按 peer_id 自动注册出幽灵 peer，或按前缀把别人认成自己。
     if (trimmed.includes("/")) {
       const addressedPeer = this.store.resolveAddressExact(trimmed);
       if (addressedPeer) return addressedPeer;
@@ -205,37 +176,15 @@ export class NuntiaRelay {
 
     const parsed = parseCanonicalPeerId(trimmed);
 
-    // If this inner Antigravity/Codex session is hosted inside a T3 Code thread,
-    // or caller passed a T3 Code thread ID (canonical or raw like `mcp:<uuid>`),
-    // automatically promote identity to the owning first-class `t3code:<appThreadId>` peer!
-    const boundOwner = this.store.resolveOwnerPeerForProvider(trimmed);
-    if (boundOwner) return boundOwner;
-
-    const envT3ThreadId = process.env.T3CODE_THREAD_ID?.trim();
-    if (
-      envT3ThreadId &&
-      !parsed &&
-      (trimmed === envT3ThreadId || !trimmed.startsWith("mcp:"))
-    ) {
-      const t3PeerId = canonicalPeerId("t3code", envT3ThreadId);
-      const t3Owner =
-        this.store.getPeerById(t3PeerId) ??
-        this.store.upsertPeer({
-          agent_kind: "t3code",
-          native_id: envT3ThreadId,
-          status: "active",
-        });
-      if (trimmed !== envT3ThreadId) {
-        this.store.upsertPeerBinding(defaultAgent, trimmed, t3Owner.peer_id);
-      }
-      return t3Owner;
-    }
-
     const existing = this.store.resolvePeer(trimmed);
-    if (existing) return existing;
+    if (existing) {
+      assertNotLegacyT3(existing.agent_kind);
+      return existing;
+    }
 
     // Auto-register if caller passes a canonical peer_id (`<AgentKind>:<native_id>`)
     if (parsed) {
+      assertNotLegacyT3(parsed.agent_kind);
       return this.store.upsertPeer({
         agent_kind: parsed.agent_kind,
         native_id: parsed.native_id,
@@ -243,12 +192,8 @@ export class NuntiaRelay {
       });
     }
 
-    const inferredKind: AgentKind = trimmed.startsWith("mcp:")
-      ? "t3code"
-      : defaultAgent;
-
     return this.store.upsertPeer({
-      agent_kind: inferredKind,
+      agent_kind: defaultAgent,
       native_id: trimmed,
       status: "active",
     });
@@ -397,6 +342,9 @@ export class NuntiaRelay {
     if (!adapter || !(await adapter.canPush(toPeer))) {
       const msg =
         (adapter ? adapter.describeDeferral?.(toPeer) : null) ??
+        (toPeer.agent_kind === "t3code"
+          ? "T3 Code support has been removed: this t3code peer is legacy and read-only, so the message is persisted in the mailbox but will not be pushed."
+          : null) ??
         `No active push adapter available for agent_kind="${toPeer.agent_kind}". Message persisted in mailbox for Hook/MCP pickup.`;
       this.store.appendDeliveryLog(message.msg_id, "mailbox", "queued", msg);
       return {
@@ -934,91 +882,6 @@ export class NuntiaRelay {
     return synced;
   }
 
-  /**
-   * Read-only sync of T3 Code projects, active user threads (excluding internal
-   * delegated-task subagents), and `nativeThreadRef` provider bindings from
-   * `~/.t3/userdata/statev2.sqlite`.
-   */
-  syncT3CodePeers(options?: {
-    t3Home?: string;
-    limit?: number;
-  }): {
-    projects: ProjectRecord[];
-    peers: Peer[];
-    bindings_count: number;
-  } {
-    const state = discoverT3CodeState(options);
-    const syncedProjects: ProjectRecord[] = [];
-    const syncedPeers: Peer[] = [];
-
-    for (const p of state.projects) {
-      const proj = this.store.upsertProject({
-        project_name: p.title || deriveProjectName(p.workspace_root, null, null),
-        agent_kind: "t3code",
-        native_project_id: p.project_id,
-        workspace_path: p.workspace_root,
-      });
-      syncedProjects.push(proj);
-    }
-
-    for (const t of state.threads) {
-      const peerId = canonicalPeerId("t3code", t.thread_id);
-      const existing = this.store.getPeerById(peerId);
-      const projectName = deriveProjectName(
-        t.workspace_root,
-        null,
-        existing?.project_name ?? t.project_title,
-      );
-
-      let initialAlias: string | undefined;
-      if (!existing && t.title && t.title.length <= 40) {
-        const conflict = this.store.isAliasTakenInProject(projectName, t.title, "t3code");
-        if (!conflict) {
-          initialAlias = t.title;
-        }
-      }
-
-      const peer = this.store.upsertPeer({
-        agent_kind: "t3code",
-        native_id: t.thread_id,
-        project_name: existing?.project_name ?? projectName,
-        alias: initialAlias,
-        alias_literal: true,
-        topic: existing?.topic ? undefined : (t.title ?? undefined),
-        workspace_path: t.workspace_root ?? existing?.workspace_path ?? null,
-        cwd: t.workspace_root ?? existing?.cwd ?? null,
-        model: t.model ?? existing?.model ?? null,
-        status: t.status,
-        metadata: {
-          t3ProjectId: t.project_id,
-          t3Title: t.title,
-          hostedProvider: t.provider_instance_id,
-          t3UpdatedAt: t.updated_at,
-        },
-      });
-      syncedPeers.push(peer);
-    }
-
-    let bindingsCount = 0;
-    for (const b of state.bindings) {
-      const ownerPeerId = canonicalPeerId("t3code", b.t3_thread_id);
-      if (this.store.getPeerById(ownerPeerId)) {
-        this.store.upsertPeerBinding(
-          b.provider_kind,
-          b.provider_native_id,
-          ownerPeerId,
-        );
-        bindingsCount += 1;
-      }
-    }
-
-    return {
-      projects: syncedProjects,
-      peers: syncedPeers,
-      bindings_count: bindingsCount,
-    };
-  }
-
   private async executeSpawnRequest(req: SpawnRequest): Promise<SpawnResult> {
     const fromPeer = this.store.getPeerById(req.from_peer_id) ?? {
       peer_id: req.from_peer_id,
@@ -1203,7 +1066,7 @@ export class NuntiaRelay {
   /**
    * 可以当作“已知项目”放行的目录。不含 antigravity 项目：它们的目录在 agentapi 没给路径时
    * 会退回用 peer 自报的 workspace_path，不可信。claude / codex 项目只由宿主自己的会话记录同步、
-   * 或由已经通过检查的 spawn 写入；t3code 项目来自 T3 自己的状态库。
+   * 或由已经通过检查的 spawn 写入。
    */
   private knownSpawnProjectDirs(): Array<string | null> {
     return this.store
@@ -1239,7 +1102,7 @@ export class NuntiaRelay {
         return err instanceof Error ? err.message : String(err);
       }
     } else if (req.workspace_path) {
-      // Antigravity / T3 Code：只查无条件拒绝清单
+      // Antigravity：只查无条件拒绝清单
       try {
         assertSpawnWorkspaceNotProtected(req.workspace_path);
       } catch (err) {
@@ -1254,6 +1117,7 @@ export class NuntiaRelay {
     options?: { waitForSidecarMs?: number },
   ): Promise<SpawnResult> {
     const agentKind: AgentKind = input.agent_kind ?? "antigravity";
+    assertNotLegacyT3(agentKind);
     const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
     // 权限模式：最先检查，被拒时既不留下消息，也不会把目录登记成项目。
     // bypassPermissions / auto 由 spawn.allow_elevated_permission_modes 控制：代码默认关，本机配置里打开（用户 2026-11-25 定），每次使用都记一行审计日志。
@@ -1385,21 +1249,6 @@ export class NuntiaRelay {
       }
     }
 
-    if (agentKind === "t3code") {
-      if (!proj) {
-        this.syncT3CodePeers();
-        proj =
-          (input.workspace_path
-            ? this.store.resolveProject(input.workspace_path, "t3code")
-            : null) ?? this.store.resolveProject(requestedProject, "t3code");
-      }
-      // Also allow passing an explicit workspace path matching a known T3 project
-      if (!proj && input.workspace_path && fs.existsSync(input.workspace_path.trim())) {
-        const resolvedWs = path.resolve(input.workspace_path.trim());
-        proj = this.store.resolveProject(resolvedWs, "t3code");
-      }
-    }
-
     // Antigravity fallback: try peer metadata or current env if spawning into own project
     if (
       agentKind === "antigravity" &&
@@ -1441,9 +1290,7 @@ export class NuntiaRelay {
           ? `Pass workspace_path="d:/YourProject" to spawn Codex in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
           : agentKind === "claude"
             ? `Pass workspace_path="d:/YourProject" to spawn Claude Code in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
-            : agentKind === "t3code"
-              ? `Add the project in T3 Code (or run \`t3 project add <dir>\`) first. Known T3 Code projects: ${known || "(none yet)"}.`
-              : `Open at least one conversation in that project in Antigravity first so Nuntia records its projectId. Known spawnable projects: ${known || "(none yet)"}.`;
+            : `Open at least one conversation in that project in Antigravity first so Nuntia records its projectId. Known spawnable projects: ${known || "(none yet)"}.`;
       throw new Error(`Project "${requestedProject}" could not be resolved for ${agentKind}. ${hint}`);
     }
 
@@ -1478,7 +1325,7 @@ export class NuntiaRelay {
     if (agentKind === "claude" || agentKind === "codex") {
       assertSpawnWorkspaceAllowed(proj.workspace_path ?? proj.native_project_id, knownDirsAtStart);
     } else {
-      // Antigravity / T3 Code：只加无条件拒绝清单，不加已知项目和 roots 的限制。
+      // Antigravity：只加无条件拒绝清单，不加已知项目和 roots 的限制。
       // native_project_id 不是路径（UUID 等），只查带路径的 workspace_path。
       const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
       if (explicitWs) assertSpawnWorkspaceNotProtected(explicitWs);

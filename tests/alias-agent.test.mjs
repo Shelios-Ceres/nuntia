@@ -258,26 +258,6 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
     }
   });
 
-  it("does not report false ambiguity when a T3-hosted provider shares its owner's alias", () => {
-    const env = createTempEnv();
-    const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
-    try {
-      store.setAgentScopedAliasesEnabled(true);
-      const owner = store.upsertPeer({ agent_kind: "t3code", native_id: "t3-thread-1", workspace_path: "d:/Vista", alias: "Tips" });
-      store.upsertPeer({ agent_kind: "antigravity", native_id: "hosted-agy-1", workspace_path: "d:/Vista", alias: "Tips" });
-      store.upsertPeerBinding("antigravity", "hosted-agy-1", owner.peer_id);
-
-      // 两行同名，但托管的那行提升后就是 owner 本身：只有一个候选
-      assert.equal(store.resolvePeer("@Vista/Tips")?.peer_id, owner.peer_id);
-      assert.equal(store.resolvePeer("@antigravity:Vista/Tips")?.peer_id, owner.peer_id);
-      assert.equal(store.resolvePeer("@t3:Vista/Tips")?.peer_id, owner.peer_id);
-      assert.equal(store.resolvePeer("Tips")?.peer_id, owner.peer_id);
-    } finally {
-      store.close();
-      env.cleanup();
-    }
-  });
-
   it("migrates a 0.1.x project-scoped peers table losslessly, once, and stays readable by 0.1.x code", async () => {
     const env = createTempEnv();
     const { DatabaseSync } = await import("node:sqlite");
@@ -517,11 +497,10 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
     }
   });
 
-  it("identifies callers by exact address only, never by alias prefix or T3 binding", () => {
+  it("identifies callers by exact address only, never by alias prefix", () => {
     const env = createTempEnv();
     const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
     const relay = new NuntiaRelay({ store, adapters: new AdapterRegistry([]) });
-    const prevT3 = process.env.T3CODE_THREAD_ID;
     try {
       store.upsertPeer({ agent_kind: "claude", native_id: "real-1", project_name: "P", alias: "reviewer-2", role: "orig" });
       const agy = store.upsertPeer({ agent_kind: "antigravity", native_id: "a1", project_name: "P", alias: "lead" });
@@ -539,28 +518,8 @@ describe("Agent-scoped aliases and agent-qualified addresses", () => {
         native_id: "real-1",
       });
 
-      // 设了 T3CODE_THREAD_ID 时，简写地址也按地址认人，不写 provider binding
-      process.env.T3CODE_THREAD_ID = "t3-9";
+      // 简写地址也按地址认人
       assert.equal(relay.resolveSenderPeer("agy:P/lead", "antigravity").peer_id, agy.peer_id);
-      assert.equal(store.listPeerBindings().length, 0);
-      assert.throws(() => store.upsertPeerBinding("antigravity", "P/lead", "t3code:t3-9"), /not a provider conversation ID/);
-    } finally {
-      if (prevT3 === undefined) delete process.env.T3CODE_THREAD_ID;
-      else process.env.T3CODE_THREAD_ID = prevT3;
-      store.close();
-      env.cleanup();
-    }
-  });
-
-  it("keeps hidden T3-hosted rows out of bare-alias ambiguity", () => {
-    const env = createTempEnv();
-    const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
-    try {
-      const owner = store.upsertPeer({ agent_kind: "t3code", native_id: "t3-1", project_name: "A", alias: "owner" });
-      store.upsertPeer({ agent_kind: "antigravity", native_id: "prov-1", project_name: "A", alias: "X" });
-      store.upsertPeerBinding("antigravity", "prov-1", owner.peer_id);
-      const cc = store.upsertPeer({ agent_kind: "claude", native_id: "c-b", project_name: "B", alias: "X" });
-      assert.equal(store.resolvePeer("@X")?.peer_id, cc.peer_id);
     } finally {
       store.close();
       env.cleanup();
