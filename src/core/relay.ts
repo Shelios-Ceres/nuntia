@@ -68,6 +68,7 @@ import {
   type SpawnRequest,
   type SpawnResult,
   type UpsertPeerInput,
+  type PushResult,
 } from "./types.js";
 
 export interface RelayOptions {
@@ -75,6 +76,9 @@ export interface RelayOptions {
   adapters?: AdapterRegistry;
   maxThreadHops?: number;
 }
+
+/** delivering 的认领租期：超过这个时间还没收尾，下一次 flush 会把它回收成 queued。 */
+export const DELIVERY_LEASE_MS = 2 * 60 * 1000;
 
 const DEFAULT_MAX_THREAD_HOPS = Number(process.env.NUNTIA_MAX_HOPS ?? 8) || 8;
 
@@ -257,11 +261,14 @@ export class NuntiaRelay {
   private enqueueForPeer<T>(peerId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.peerQueues.get(peerId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(task);
-    const tail = next.finally(() => {
-      if (this.peerQueues.get(peerId) === tail) {
-        this.peerQueues.delete(peerId);
-      }
-    });
+    const tail: Promise<unknown> = next
+      .finally(() => {
+        if (this.peerQueues.get(peerId) === tail) {
+          this.peerQueues.delete(peerId);
+        }
+      })
+      // next 的错误由调用方处理；tail 本身没人 await，必须吞掉，否则变成未处理 rejection
+      .catch(() => undefined);
     this.peerQueues.set(peerId, tail);
     return next;
   }
@@ -349,7 +356,18 @@ export class NuntiaRelay {
 
     // Per-target serialized delivery
     return this.enqueueForPeer(toPeer.peer_id, async () => {
-      return this.deliverMessageInternal(created, fromPeer, toPeer);
+      const res = await this.deliverMessageInternal(created, fromPeer, toPeer);
+      return (
+        res ?? {
+          message: this.store.getMessageById(created.msg_id)!,
+          from_peer: fromPeer,
+          to_peer: toPeer,
+          push_attempted: false,
+          push_succeeded: false,
+          delivery_channel: "mailbox",
+          warning: "Message was already claimed by another dispatcher; skipped.",
+        }
+      );
     });
   }
 
@@ -357,7 +375,7 @@ export class NuntiaRelay {
     message: Message,
     fromPeer: Peer | null,
     toPeer: Peer,
-  ): Promise<DispatchResult> {
+  ): Promise<DispatchResult | null> {
     const sender = fromPeer ?? this.store.getPeerById(message.from_peer_id) ?? {
       peer_id: message.from_peer_id,
       agent_kind: "custom" as const,
@@ -396,8 +414,20 @@ export class NuntiaRelay {
       };
     }
 
-    this.store.markMessageDelivering(message.msg_id);
-    const pushRes = await adapter.push(toPeer, message, fromPeer);
+    // 原子认领：以数据库里的当前状态为准，不信传进来的（可能已过期的）message 快照。
+    // 认领失败说明别的进程已经在投或者已经投完，直接跳过。
+    if (!this.store.claimMessageForDelivery(message.msg_id)) return null;
+
+    let pushRes: PushResult;
+    try {
+      pushRes = await adapter.push(toPeer, message, fromPeer);
+    } catch (err) {
+      pushRes = {
+        ok: false,
+        channel: adapter.kind,
+        error: `Push threw: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
     if (pushRes.ok) {
       const updated = this.store.markMessageDelivered(
         message.msg_id,
@@ -437,11 +467,16 @@ export class NuntiaRelay {
    */
   async flushPending(
     agentKind?: AgentKind,
-    options?: { excludeToPeerId?: string },
+    options?: { excludeToPeerId?: string; maxMs?: number },
   ): Promise<DispatchResult[]> {
+    // 先把崩溃进程遗留的过期 delivering 回收成 queued，下面的 pending 才看得到
+    this.store.reclaimStaleDelivering(DELIVERY_LEASE_MS);
+    const deadline = options?.maxMs !== undefined ? Date.now() + options.maxMs : null;
     const pending = this.store.getPendingWakeMessages(agentKind, 20);
     const results: DispatchResult[] = [];
     for (const msg of pending) {
+      // 总时长上限：超时就停，剩下的留给 sidecar dispatcher
+      if (deadline !== null && Date.now() >= deadline) break;
       if (options?.excludeToPeerId && msg.to_peer_id === options.excludeToPeerId) {
         continue;
       }
@@ -451,7 +486,7 @@ export class NuntiaRelay {
       const res = await this.enqueueForPeer(toPeer.peer_id, () =>
         this.deliverMessageInternal(msg, fromPeer, toPeer),
       );
-      results.push(res);
+      if (res) results.push(res);
     }
     return results;
   }

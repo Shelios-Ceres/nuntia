@@ -1,4 +1,6 @@
 import {
+  AdapterRegistry,
+  AntigravityAdapter,
   formatFullEnvelope,
   isIsolatedAntigravityEnv,
   NuntiaRelay,
@@ -110,16 +112,23 @@ function drainQueuedMessagesAsEnvelopes(
 
   const blocks: string[] = [];
   for (const msg of pending) {
-    const fromPeer = store.getPeerById(msg.from_peer_id);
-    blocks.push(formatFullEnvelope(msg, fromPeer, peer));
-    store.markMessageDelivered(
+    // 先原子认领（queued -> delivered），认领失败说明别人已经拿走，不再注入
+    const claimed = store.claimQueuedAsDelivered(
       msg.msg_id,
       `antigravity:hook(${hookLabel})`,
       "Injected by Antigravity lifecycle hook",
     );
+    if (!claimed) continue;
+    const fromPeer = store.getPeerById(claimed.from_peer_id);
+    blocks.push(formatFullEnvelope(claimed, fromPeer, peer));
   }
   return blocks;
 }
+
+/** hook 里 flush 的总时长上限（Antigravity hook 超时 10-15 秒）；超时剩下的留给 sidecar dispatcher。 */
+const HOOK_FLUSH_BUDGET_MS = 4000;
+/** 预算只在两条消息之间检查，所以单次推送的超时也压低：最坏约 4 + 4 = 8 秒。 */
+const HOOK_PUSH_TIMEOUT_MS = 4000;
 
 async function flushOutboundIfPossible(
   store: NuntiaStore,
@@ -128,9 +137,13 @@ async function flushOutboundIfPossible(
   if (!process.env.ANTIGRAVITY_LS_ADDRESS || isIsolatedAntigravityEnv()) return;
   const pending = store.getPendingWakeMessages("antigravity", 10);
   if (pending.length === 0) return;
-  const relay = new NuntiaRelay({ store });
+  const relay = new NuntiaRelay({
+    store,
+    adapters: new AdapterRegistry([new AntigravityAdapter({ timeoutMs: HOOK_PUSH_TIMEOUT_MS })]),
+  });
   await relay.flushPending("antigravity", {
     excludeToPeerId: currentPeerId,
+    maxMs: HOOK_FLUSH_BUDGET_MS,
   });
 }
 

@@ -32,6 +32,18 @@ import {
   type ReasoningEffort,
 } from "../core/index.js";
 
+/**
+ * 必须带值的 flag：一律吃掉下一个 token（哪怕它以 -- 开头），值缺失就报错。
+ * 布尔 flag（--force、--all、--sync、--requires-reply、--include-hosted）不在此列，
+ * 保留原来的解析方式（`install --force t3code` 依赖它）。
+ */
+const VALUE_FLAGS = new Set([
+  "body", "prompt", "subject", "note", "title", "topic", "role", "summary",
+  "from", "to", "msg", "session", "alias", "project", "workspace", "agent",
+  "mode", "thread", "tags", "tag", "provider", "model", "effort",
+  "permission-mode", "query", "limit", "hours", "interval", "exclude",
+]);
+
 function parseArgs(argv: string[]): {
   command: string;
   positionals: string[];
@@ -50,7 +62,13 @@ function parseArgs(argv: string[]): {
       } else {
         const key = token.slice(2);
         const next = rest[i + 1];
-        if (next !== undefined && !next.startsWith("--")) {
+        if (VALUE_FLAGS.has(key)) {
+          if (next === undefined) {
+            throw new Error(`缺少值: --${key} 后面必须跟一个值（Missing value for --${key}）`);
+          }
+          flags[key] = next;
+          i += 1;
+        } else if (next !== undefined && !next.startsWith("--")) {
           flags[key] = next;
           i += 1;
         } else {

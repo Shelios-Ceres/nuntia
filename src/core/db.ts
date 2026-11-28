@@ -317,6 +317,7 @@ export class NuntiaStore {
     this.migratePeersTableIfNeeded();
     this.ensureAliasGateIndexIfClosed();
     this.migrateSpawnRequestsIfNeeded();
+    this.migrateMessagesIfNeeded();
 
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_peers_project_alias
@@ -445,6 +446,21 @@ export class NuntiaStore {
         }
       }
       throw err;
+    }
+  }
+
+  /** 只加列，不改已有列的语义：旧版代码打开同一个库时照常工作。 */
+  private migrateMessagesIfNeeded(): void {
+    const hasClaimedAt = (): boolean =>
+      (
+        this.db.prepare(`PRAGMA table_info(messages)`).all() as Array<{ name?: string }>
+      ).some((c) => c.name === "claimed_at");
+    if (hasClaimedAt()) return;
+    try {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN claimed_at TEXT;`);
+    } catch (err) {
+      // 并发进程可能同时迁移：列已经存在就算成功
+      if (!hasClaimedAt()) throw err;
     }
   }
 
@@ -1362,39 +1378,112 @@ export class NuntiaStore {
     return Number(row?.cnt ?? 0);
   }
 
-  markMessageDelivering(msgId: string): void {
-    this.db
-      .prepare(
-        `UPDATE messages SET status = 'delivering', delivery_attempts = delivery_attempts + 1 WHERE msg_id = ?`,
-      )
-      .run(msgId);
-  }
-
-  markMessageDelivered(msgId: string, channel: string, detail?: string): Message {
-    const now = nowIso();
-    this.db
+  /**
+   * 原子认领：只有 status 仍是 queued 才改成 delivering，返回是否认领成功。
+   * 多个进程同时认领同一条，只有一个会拿到 true。
+   */
+  claimMessageForDelivery(msgId: string): boolean {
+    const res = this.db
       .prepare(
         `UPDATE messages
-         SET status = CASE WHEN status IN ('acked', 'replied') THEN status ELSE 'delivered' END,
+         SET status = 'delivering', delivery_attempts = delivery_attempts + 1, claimed_at = ?
+         WHERE msg_id = ? AND status = 'queued'`,
+      )
+      .run(nowIso(), msgId);
+    return Number(res.changes) === 1;
+  }
+
+  /**
+   * 把认领超过租期的 delivering 回收成 queued；没有 claimed_at 的旧数据（旧版代码认领的）先开始计租期，下一轮才回收。
+   * 条件更新，不会碰刚被别人重新认领的消息。返回回收的条数。
+   */
+  reclaimStaleDelivering(leaseMs: number): number {
+    // 旧版代码认领时不写 claimed_at：这类 delivering 可能正在被旧版进程推送，
+    // 不能立刻回收（会重复投递），先补上当前时间，从现在起计租期
+    this.db
+      .prepare(`UPDATE messages SET claimed_at = ? WHERE status = 'delivering' AND claimed_at IS NULL`)
+      .run(nowIso());
+    const cutoff = new Date(Date.now() - leaseMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT msg_id FROM messages
+         WHERE status = 'delivering' AND claimed_at < ?`,
+      )
+      .all(cutoff) as Array<{ msg_id: string }>;
+    let n = 0;
+    for (const row of rows) {
+      const res = this.db
+        .prepare(
+          `UPDATE messages
+           SET status = 'queued', claimed_at = NULL, last_error = 'delivery lease expired; reclaimed'
+           WHERE msg_id = ? AND status = 'delivering' AND claimed_at < ?`,
+        )
+        .run(row.msg_id, cutoff);
+      if (Number(res.changes) === 1) {
+        n += 1;
+        this.appendDeliveryLog(row.msg_id, "mailbox", "failed", "delivery lease expired; reclaimed to queued");
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Hook 注入前的原子认领：queued 直接条件更新成 delivered。
+   * 返回认领后的消息；已被别人拿走（changes 不为 1）时返回 null。
+   */
+  claimQueuedAsDelivered(msgId: string, channel: string, detail?: string): Message | null {
+    const res = this.db
+      .prepare(
+        `UPDATE messages
+         SET status = 'delivered',
              delivered_at = COALESCE(delivered_at, ?),
              last_error = NULL
-         WHERE msg_id = ?`,
+         WHERE msg_id = ? AND status = 'queued'`,
       )
-      .run(now, msgId);
+      .run(nowIso(), msgId);
+    if (Number(res.changes) !== 1) return null;
     this.appendDeliveryLog(msgId, channel, "delivered", detail ?? null);
+    return this.getMessageById(msgId);
+  }
+
+  /**
+   * 标记已投递。只在 delivering（push 路径）或 queued（spawn 这类没有认领步骤的路径）时改；
+   * acked / replied / 已 delivered 的消息状态不变。
+   */
+  markMessageDelivered(msgId: string, channel: string, detail?: string): Message {
+    const res = this.db
+      .prepare(
+        `UPDATE messages
+         SET status = 'delivered',
+             delivered_at = COALESCE(delivered_at, ?),
+             last_error = NULL
+         WHERE msg_id = ? AND status IN ('delivering', 'queued')`,
+      )
+      .run(nowIso(), msgId);
+    if (Number(res.changes) === 1) {
+      this.appendDeliveryLog(msgId, channel, "delivered", detail ?? null);
+    }
     return this.getMessageById(msgId)!;
   }
 
+  /** 标记失败：只有 delivering 会回到 queued；acked / replied / delivered 一律不动。 */
   markMessageFailed(msgId: string, channel: string, error: string): Message {
-    this.db
+    const res = this.db
       .prepare(
         `UPDATE messages
-         SET status = CASE WHEN status IN ('delivered', 'acked', 'replied') THEN status ELSE 'queued' END,
-             last_error = ?
-         WHERE msg_id = ?`,
+         SET status = 'queued', claimed_at = NULL, last_error = ?
+         WHERE msg_id = ? AND status = 'delivering'`,
       )
       .run(error, msgId);
-    this.appendDeliveryLog(msgId, channel, "failed", error);
+    if (Number(res.changes) === 1) {
+      this.appendDeliveryLog(msgId, channel, "failed", error);
+    } else {
+      // spawn 等路径的消息本来就是 queued：只记录错误，状态不变
+      const r2 = this.db
+        .prepare(`UPDATE messages SET last_error = ? WHERE msg_id = ? AND status = 'queued'`)
+        .run(error, msgId);
+      if (Number(r2.changes) === 1) this.appendDeliveryLog(msgId, channel, "failed", error);
+    }
     return this.getMessageById(msgId)!;
   }
 

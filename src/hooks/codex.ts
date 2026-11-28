@@ -116,13 +116,15 @@ function drainQueuedMessagesAsEnvelopes(
 
   const blocks: string[] = [];
   for (const msg of pending) {
-    const fromPeer = store.getPeerById(msg.from_peer_id);
-    blocks.push(formatFullEnvelope(msg, fromPeer, peer));
-    store.markMessageDelivered(
+    // 先原子认领（queued -> delivered），认领失败说明别人已经拿走，不再注入
+    const claimed = store.claimQueuedAsDelivered(
       msg.msg_id,
       `codex:hook(${hookLabel})`,
       "Injected by Codex lifecycle hook",
     );
+    if (!claimed) continue;
+    const fromPeer = store.getPeerById(claimed.from_peer_id);
+    blocks.push(formatFullEnvelope(claimed, fromPeer, peer));
   }
   return blocks;
 }
