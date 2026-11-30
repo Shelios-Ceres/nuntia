@@ -17,11 +17,13 @@ By default a message is one-way: the receiver does the work and acknowledges sil
 
 - [Requirements](#requirements)
 - [Install](#install)
+- [Send your first message](#send-your-first-message)
 - [Update and uninstall](#update-and-uninstall)
 - [Configuration: `~/.nuntia/config.json`](#configuration-nuntiaconfigjson)
 - [Addresses](#addresses)
 - [Security model](#security-model)
 - [Known issues](#known-issues)
+- [Which host files Nuntia reads](#which-host-files-nuntia-reads)
 - [CLI](#cli)
 - [MCP tools](#mcp-tools)
 - [Development](#development)
@@ -37,6 +39,7 @@ By default a message is one-way: the receiver does the work and acknowledges sil
 
 - At least one host application: Claude Code (or Claude Desktop), Codex, or Antigravity.
 - For the Codex integration, the `codex` command must be available (Nuntia registers its MCP server with `codex mcp add`). Without it, `nuntia install codex` stops before changing anything, so `nuntia install all` reports one failed host; install the other hosts by name if you do not use Codex. Set `CODEX_CLI_PATH` if `codex` is installed somewhere unusual.
+- For waking idle Antigravity conversations, Antigravity's own `agentapi` command. Nuntia does not install it. Nuntia looks for it in this order: `~/.gemini/antigravity/bin/agentapi.bat` (Windows) or `~/.gemini/antigravity/bin/agentapi` and `~/.gemini/antigravity-cli/bin/agentapi` (macOS, Linux); then the file named by `ANTIGRAVITY_AGENTAPI_EXE`; then `agentapi` on `PATH`. If none is found, Nuntia does not push messages to Antigravity conversations. After installing, `nuntia doctor` shows whether it was found as `antigravity.agentapi_exists`.
 - Tested on Windows only. See [Known issues](#known-issues).
 
 ## Install
@@ -147,6 +150,72 @@ The first install that finds no `~/.nuntia/config.json` sets up the `spawn.works
 
 The file the installer writes always has `allow_elevated_permission_modes` set to `false`.
 
+## Send your first message
+
+You need two sessions that were **started after** you installed and restarted the hosts. The example uses two Claude Code sessions, called A and B; any two sessions of the supported hosts work the same way.
+
+1. **Find each session's `session_id`.** Every `nuntia_*` tool identifies the caller by a `session_id`. When a session starts, the Nuntia hook registers it and puts a line like this into the session's context (Claude Code and Codex use the `SessionStart` hook; the Antigravity plugin does the same, but its line shows `conversation_id` instead of `session_id`):
+
+   ```text
+   [Nuntia Identity] peer_id="claude:<uuid>" handle="@claude:my-app/<alias>" project="my-app" session_id="<uuid>" workspace="<directory>". Pass session_id="claude:<uuid>" (agent_kind="claude") when calling nuntia_* MCP tools.
+   ```
+
+   The value to pass is the `peer_id` (`<agent>:<id>`). Normally you do not type it: the agent reads the line and the rules Nuntia installed tell it to pass the value. If you need it yourself, ask the session "What is your Nuntia identity?", or call `nuntia_whoami`. If `session_id` is omitted, the MCP server falls back to these environment variables of its own process, in this order: `NUNTIA_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CLAUDE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`. For Claude Code, the `SessionStart` hook also appends `export NUNTIA_SESSION_ID=<peer_id>` to the file named by `CLAUDE_ENV_FILE`, if Claude Code provides one. Whether that value reaches the MCP server's environment depends on Claude Code, so rely on the identity line first. A session that was already open during installation has no identity line; start a new one.
+
+2. **Give B an alias.** In session B, say:
+
+   > Use Nuntia to register this session with the alias `worker`.
+
+   The agent calls `nuntia_register` with `alias: "worker"`.
+
+3. **List the sessions from A.** In session A, say:
+
+   > Call `nuntia_list_peers` and show me the result.
+
+   B appears with a `qualified_alias` such as `claude:my-app/worker`. The address to send to is that value with a leading `@`: `@claude:my-app/worker` (see [Addresses](#addresses)).
+
+4. **Send from A.** In session A, say:
+
+   > Call `nuntia_send` to `@claude:my-app/worker` with subject `hello` and body `Hello from A`.
+
+   With the defaults (`delivery_mode: "wake"`, `requires_reply: false`), B receives the message as a `[NUNTIA RELAY]` block, and B acknowledges it silently with `nuntia_ack`. B does not reply unless A set `requires_reply`. If B is idle it is woken (for Claude, within the time limit in [Known issues](#known-issues)); otherwise the message is delivered the next time B starts or finishes a turn.
+
+5. **Check the result** from a terminal. `<B peer_id>` is B's `peer_id` from step 1:
+
+   ```bash
+   nuntia inbox --session <B peer_id> --all
+   ```
+
+   The message's `status` is `queued` (stored, not yet handed to B), `delivered` (handed to B) or `acked` (B acknowledged it). Without `--all`, the command lists only unread messages.
+
+You can also try the database without any agent. The commands below register two made-up sessions, then queue a message from one to the other (it is stored, and no session is woken). There is no command to delete peers, so first point `NUNTIA_HOME` at a throwaway directory. Nuntia creates it, and your real `~/.nuntia` is untouched. In the same terminal, bash:
+
+```bash
+export NUNTIA_HOME=~/nuntia-try
+```
+
+PowerShell:
+
+```powershell
+$env:NUNTIA_HOME = Join-Path $HOME "nuntia-try"
+```
+
+Then:
+
+```bash
+nuntia register --session demo-a --agent claude --project my-app --alias reviewer
+```
+
+```bash
+nuntia register --session demo-b --agent codex --project my-app --alias worker
+```
+
+```bash
+nuntia send --from claude:demo-a --to @codex:my-app/worker --subject hello --body "Hello from A" --mode queue
+```
+
+`nuntia peers` and `nuntia inbox --session codex:demo-b` show the result. When you are done, delete the `nuntia-try` directory. Note that `nuntia peers` also scans the real Claude and Codex session files (see [Which host files Nuntia reads](#which-host-files-nuntia-reads)) and copies what it finds into the throwaway database.
+
 ## Update and uninstall
 
 To update, install the new package and run the install command again; it overwrites the previous copy:
@@ -159,7 +228,7 @@ npm i -g nuntia@latest
 nuntia install all
 ```
 
-Restart the hosts afterwards. If you are upgrading from 0.1.0, read the incompatible changes at the top of [CHANGELOG.md](CHANGELOG.md) first.
+Restart the hosts afterwards. If you are upgrading from 0.1.0, read the incompatible changes at the top of [CHANGELOG.md](CHANGELOG.md) (in Chinese) first.
 
 To uninstall a host integration:
 
@@ -284,6 +353,27 @@ Things these controls do **not** cover:
 - **Only tested on Windows.** macOS and Linux have not been verified on real machines. CI runs the tests on Windows, macOS and Ubuntu.
 - **No way to delete stale peers.** There is no command to remove or clean up old peers, so old identities accumulate.
 
+## Which host files Nuntia reads
+
+To find sessions and check what is installed, Nuntia reads files that belong to the hosts. These reads are **read-only**: Nuntia opens the SQLite files in read-only mode and never writes to any file listed in this section. (The installers do modify some host files, see [What each host installer does](#what-each-host-installer-does); and when Nuntia runs `codex queue`, `codex exec resume` or `claude -p --resume`, that host program writes its own files.) The directories follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set.
+
+| Host | File | What Nuntia takes from it |
+|---|---|---|
+| Claude Code | `~/.claude/sessions/*.json` | Session id, process id, working directory, status, name and entry point, to tell which sessions are running. |
+| Claude Code | `~/.claude/projects/*/<uuid>.jsonl` (session transcripts) | Only the first 32 KiB and last 24 KiB of each file, and only files changed in the last 7 days (or belonging to a running session): working directory, session title, the first user message, model. Subagent transcripts are skipped. |
+| Codex | `~/.codex/state_5.sqlite` (table `threads`) | Non-archived threads updated in the last 7 days, other than subagent threads: id, name, title, first user message, working directory, model, last update time. |
+| Codex | `~/.codex/queue_1.sqlite` (table `queued_items`) | Whether a message Nuntia queued with `codex queue` is still waiting. |
+| Antigravity | none | Nuntia reads no Antigravity data files. Conversations register themselves through the plugin hooks. Nuntia checks whether the `agentapi` command exists (see [Requirements](#requirements)) and runs it to push messages. `nuntia projects --sync` and `nuntia_spawn` also run it to ask for a conversation's project id and workspace. |
+
+These files are read when you run `nuntia_list_peers`, `nuntia peers`, `nuntia sync-claude`, `nuntia sync-codex`, `nuntia projects --sync` or `nuntia doctor`, and when `nuntia_spawn` has to resolve a project name. The Claude hooks read `sessions/*.json` to decide whether to watch for messages, and Nuntia reads `queue_1.sqlite` while delivering to Codex. The look-back window is 7 days by default and 14 days for `nuntia projects --sync` and for `nuntia_spawn` project lookups. The working directories found this way are also recorded as known projects, which widens where `nuntia_spawn` is allowed to start sessions (see [Security model](#security-model)).
+
+The two Codex file names, including the numbers `5` and `1`, are fixed in Nuntia. If a Codex version uses different names, Nuntia finds no threads there.
+
+Two more notes:
+
+- `nuntia doctor` also reads `~/.claude.json`, `~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.codex/config.toml`, `~/.codex/hooks.json` and `~/.codex/AGENTS.md`, only to report whether the Nuntia integration is installed.
+- What Nuntia reads is copied into its own database (`~/.nuntia/nuntia.db`): working directory, model and name or title. If a session has no topic set with `nuntia_register`, the session's name, or else its first user message, or else its title, is stored locally as its topic. `nuntia_list_peers` does not return that inferred topic, but the local `nuntia peers` command shows it.
+
 ## CLI
 
 Run `nuntia help` for the full list with all options. Summary:
@@ -330,6 +420,8 @@ npm test
 ```
 
 `npm test` builds the project and runs `tests/*.test.mjs` with the Node test runner. `npm run typecheck` runs the TypeScript check.
+
+Maintainers: the step-by-step release checklist is in [RELEASING.md](RELEASING.md) (in Chinese).
 
 ### Leak check before publishing the Antigravity plugin
 

@@ -1,38 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  checkPluginDir,
+  lstatSafe,
+  readManifest,
+  rmdirIfEmpty,
+} from "./lib/install-common.mjs";
 
 const geminiHome = process.env.NUNTIA_GEMINI_HOME?.trim()
   ? path.resolve(process.env.NUNTIA_GEMINI_HOME.trim())
   : path.join(os.homedir(), ".gemini");
 
 const targetPluginDir = path.join(geminiHome, "config", "plugins", "nuntia");
+const manifestPath = path.join(targetPluginDir, ".nuntia-install.json");
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const backupDir = path.join(geminiHome, "config", "backups", `nuntia-uninstall-${stamp}`);
-
-function lstatSafe(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch {
-    return null;
-  }
-}
-
-// Returns the first symlink/junction found anywhere inside dir (null if none).
-function findLinkInside(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, entry.name);
-    const st = lstatSafe(p);
-    if (!st) continue;
-    if (st.isSymbolicLink()) return p;
-    if (st.isDirectory()) {
-      const nested = findLinkInside(p);
-      if (nested) return nested;
-    }
-  }
-  return null;
-}
 
 const targetStat = lstatSafe(targetPluginDir);
 if (!targetStat) {
@@ -40,38 +24,15 @@ if (!targetStat) {
   process.exit(0);
 }
 
-// Node reports Windows junctions as symbolic links in lstat.
-if (targetStat.isSymbolicLink()) {
-  console.error(
-    `Refusing to remove ${targetPluginDir}: it is a symlink/junction (likely managed by another tool). Remove the link manually if you are sure.`,
-  );
+// 和 install-antigravity.mjs 共用同一套检查：链接/junction、不是 nuntia 的插件、plugin.json 缺失都拒绝
+const problem = checkPluginDir(targetPluginDir, { requirePluginJson: true });
+if (problem) {
+  console.error(`Refusing to remove: ${problem}`);
   process.exit(1);
 }
 
-if (!targetStat.isDirectory()) {
-  console.error(`Refusing to remove ${targetPluginDir}: not a directory.`);
-  process.exit(1);
-}
-
-const linkedChild = findLinkInside(targetPluginDir);
-if (linkedChild) {
-  console.error(
-    `Refusing to remove ${targetPluginDir}: contains a symlink/junction (${linkedChild}). It looks managed by another tool.`,
-  );
-  process.exit(1);
-}
-
-const pluginJsonPath = path.join(targetPluginDir, "plugin.json");
-try {
-  const meta = JSON.parse(fs.readFileSync(pluginJsonPath, "utf8"));
-  if (meta?.name !== "nuntia") {
-    console.error(`Refusing to remove unrelated plugin (${meta?.name}): ${targetPluginDir}`);
-    process.exit(1);
-  }
-} catch {
-  console.error(`Refusing to remove ${targetPluginDir}: plugin.json missing or unreadable.`);
-  process.exit(1);
-}
+// 在删除之前读 manifest：里面记了安装器新建的目录
+const manifest = readManifest(manifestPath);
 
 fs.mkdirSync(backupDir, { recursive: true });
 const backupPluginDir = path.join(backupDir, "nuntia");
@@ -80,3 +41,10 @@ fs.cpSync(targetPluginDir, backupPluginDir, { recursive: true, dereference: fals
 fs.rmSync(targetPluginDir, { recursive: true, force: true });
 console.log(`Removed Nuntia Antigravity plugin: ${targetPluginDir}`);
 console.log(`Backup saved before removal at: ${backupPluginDir}`);
+
+// 安装器新建的、现在已经空了的目录（比如 plugins/）
+for (const dir of Array.isArray(manifest?.dirsCreated) ? manifest.dirsCreated : []) {
+  if (typeof dir === "string" && path.resolve(dir).startsWith(geminiHome + path.sep)) {
+    if (rmdirIfEmpty(dir)) console.log(`Removed empty directory created by the installer: ${dir}`);
+  }
+}

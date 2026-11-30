@@ -10,7 +10,7 @@ const ADDRESS_KIND_SHORTHANDS: Record<string, AgentKind> = {
 };
 
 /**
- * 地址格式集中在这里：`<agent_kind>:<项目>/<别名>`，例如 `claude:Nuntia/Nuntia-Lead`。
+ * 地址格式集中在这里：`<agent_kind>:<项目>/<别名>`，例如 `claude:my-app/reviewer`。
  * 同一项目里不同 agent 可以用同一个别名，地址靠 agent 前缀区分。
  * 不传 agentKind 时返回旧格式 `<项目>/<别名>`。
  */

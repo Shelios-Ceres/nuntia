@@ -9,7 +9,15 @@ import {
 } from "../core/envelope.js";
 import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
 import { loadNuntiaConfig } from "../core/config.js";
-import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
+import {
+  buildCleanChildEnv,
+  ensureNuntiaDirs,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  resolveCmdExe,
+  resolveExecutableOnPath,
+  safeChildCwd,
+} from "../core/paths.js";
 import {
   CLAUDE_EFFORTS,
   CLAUDE_PERMISSION_MODES,
@@ -115,16 +123,20 @@ export function resolveClaudeBin(
   const pathApi = platform === "win32" ? path.win32 : path.posix;
 
   if (overrideBin?.trim()) {
-    const cmd = overrideBin.trim();
+    const raw = overrideBin.trim();
+    // 绝对路径直接用；裸名只沿 PATH 里的绝对目录解析；带目录的相对路径不接受
+    const cmd = pathApi.isAbsolute(raw)
+      ? raw
+      : (resolveExecutableOnPath(raw, { platform, env, existsSync }) ?? raw);
     return {
       command: cmd,
-      exists: existsSync(cmd) || !pathApi.isAbsolute(cmd),
+      exists: pathApi.isAbsolute(cmd) && existsSync(cmd),
     };
   }
 
   for (const envKey of ["CLAUDE_CLI_PATH", "CLAUDE_CODE_PATH"] as const) {
     const val = env[envKey]?.trim();
-    if (val && existsSync(val)) {
+    if (val && pathApi.isAbsolute(val) && existsSync(val)) {
       return { command: val, exists: true };
     }
   }
@@ -144,24 +156,9 @@ export function resolveClaudeBin(
     }
   }
 
-  const pathVar = env.PATH ?? env.Path ?? "";
-  if (pathVar.trim().length > 0) {
-    const sep = platform === "win32" ? ";" : ":";
-    const binNames =
-      platform === "win32"
-        ? ["claude.exe", "claude.cmd", "claude.bat", "claude"]
-        : ["claude"];
-    for (const dir of pathVar.split(sep)) {
-      const trimmed = dir.trim();
-      if (!trimmed) continue;
-      for (const name of binNames) {
-        const candidate = pathApi.join(trimmed, name);
-        if (existsSync(candidate)) {
-          return { command: candidate, exists: true };
-        }
-      }
-    }
-  }
+  // PATH 搜索：只接受绝对路径的 PATH 项（相对项如 "." 会让当前目录里的同名文件被选中）
+  const onPath = resolveExecutableOnPath("claude", { platform, env, existsSync });
+  if (onPath) return { command: onPath, exists: true };
 
   return { command: "claude", exists: false };
 }
@@ -603,8 +600,41 @@ export function buildClaudeResumeArgs(params: {
 function getLogsDir(): string {
   const { homeDir } = ensureNuntiaDirs();
   const dir = path.join(homeDir, "logs");
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   return dir;
+}
+
+/** claude-spawn-*.jsonl 日志保留天数：每次新建 spawn 日志时顺带删除超期的。 */
+export const SPAWN_LOG_RETENTION_DAYS = 14;
+
+/** 清理超过保留期的 claude-spawn-*.jsonl；任何失败都忽略，不影响启动。 */
+export function pruneSpawnLogs(
+  dir: string,
+  now: number = Date.now(),
+  retentionDays: number = SPAWN_LOG_RETENTION_DAYS,
+): number {
+  const cutoff = now - retentionDays * 24 * 60 * 60 * 1000;
+  let removed = 0;
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!/^claude-spawn-.*\.jsonl$/.test(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.mtimeMs < cutoff) {
+        fs.unlinkSync(full);
+        removed++;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return removed;
 }
 
 function parseJsonlEvents(raw: string): Array<Record<string, unknown>> {
@@ -652,8 +682,10 @@ async function launchDetachedClaudePrint(params: {
   error?: string;
 }> {
   const logId = `${params.logPrefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
-  const logPath = path.join(getLogsDir(), `${logId}.jsonl`);
-  const logFd = fs.openSync(logPath, "a+");
+  const logsDir = getLogsDir();
+  if (params.logPrefix.startsWith("claude-spawn-")) pruneSpawnLogs(logsDir);
+  const logPath = path.join(logsDir, `${logId}.jsonl`);
+  const logFd = fs.openSync(logPath, "a+", PRIVATE_FILE_MODE);
 
   let childExited = false;
   let exitCode: number | null = null;
@@ -686,7 +718,7 @@ async function launchDetachedClaudePrint(params: {
   const spawnCmd = launch.shim
     ? launch.shim.command
     : viaCmd
-      ? "cmd.exe"
+      ? resolveCmdExe()
       : params.claudeBin;
   const spawnArgs = launch.shim
     ? [...launch.shim.prefixArgs, ...params.args]
@@ -697,7 +729,7 @@ async function launchDetachedClaudePrint(params: {
   const finalEnv = launch.shim ? { ...childEnv, ...launch.shim.env } : childEnv;
 
   const child = spawn(spawnCmd, spawnArgs, {
-    cwd: params.workDir,
+    cwd: safeChildCwd(params.workDir),
     env: finalEnv,
     stdio: ["pipe", logFd, logFd],
     detached: !launch.isBatch,
@@ -905,7 +937,7 @@ export class ClaudeAdapter implements AgentAdapter {
       cleanWindowsExtendedPath(peer.workspace_path) ||
       cleanWindowsExtendedPath(peer.cwd);
     const workDir =
-      rawWorkDir && fs.existsSync(rawWorkDir) ? rawWorkDir : process.cwd();
+      rawWorkDir && fs.existsSync(rawWorkDir) ? rawWorkDir : os.homedir();
 
     const forCmd = planClaudeLaunch(bin.command).forCmd;
     try {
@@ -995,7 +1027,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const workDir =
       cleanWindowsExtendedPath(params.workspace_path) ||
       cleanWindowsExtendedPath(params.native_project_id) ||
-      process.cwd();
+      os.homedir();
 
     if (!fs.existsSync(workDir)) {
       return {

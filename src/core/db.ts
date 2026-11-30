@@ -550,10 +550,33 @@ export class NuntiaStore {
    */
   private ensureAliasGateIndexIfClosed(): void {
     if (this.peersTableNeedsMigration() || this.isAgentScopedAliasesEnabled()) return;
+    // 索引已在：不用拿写锁
+    const hasIndex = this.db
+      .prepare(`SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = ?`)
+      .get(PEERS_STRICT_ALIAS_INDEX);
+    if (hasIndex) return;
     try {
-      this.db.exec(CREATE_PEERS_STRICT_ALIAS_INDEX);
+      this.db.exec("BEGIN IMMEDIATE;");
     } catch {
-      // 见上
+      // 拿不到写锁：下次打开再试
+      return;
+    }
+    try {
+      // 拿到写锁后重新读一次闸门：开闸（setAgentScopedAliasesEnabled）可能刚在另一个进程里提交，
+      // 这时再建严格索引会把刚删掉的索引又建回来，把合法的跨 agent 同名挡住。
+      if (!this.peersTableNeedsMigration() && !this.isAgentScopedAliasesEnabled()) {
+        this.db.exec(CREATE_PEERS_STRICT_ALIAS_INDEX);
+      }
+      this.db.exec("COMMIT;");
+    } catch {
+      // 库里已有同名等：先跳过，见上
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec("ROLLBACK;");
+        } catch {
+          // 已自动回滚
+        }
+      }
     }
   }
 
@@ -692,7 +715,31 @@ export class NuntiaStore {
     }
   }
 
+  /**
+   * 登记或更新 peer。选别名（findAliasHolder / 自动编号）和写入放在同一个 BEGIN IMMEDIATE 里：
+   * 多个进程并发自动编号时，后来的会等前一个提交后再读，不会选到同一个别名后撞上 UNIQUE。
+   * 已经在事务里（调用方自己开了事务）就直接执行。
+   */
   upsertPeer(input: UpsertPeerInput): Peer {
+    if (this.db.isTransaction) return this.upsertPeerUnlocked(input);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const peer = this.upsertPeerUnlocked(input);
+      this.db.exec("COMMIT;");
+      return peer;
+    } catch (err) {
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec("ROLLBACK;");
+        } catch {
+          // 已自动回滚时保留原始错误
+        }
+      }
+      throw err;
+    }
+  }
+
+  private upsertPeerUnlocked(input: UpsertPeerInput): Peer {
     if (!isAgentKind(input.agent_kind)) {
       throw new Error(
         `Invalid agent_kind "${String(input.agent_kind)}". Must be one of: ${AGENT_KINDS.join(", ")}.`,
@@ -1067,9 +1114,13 @@ export class NuntiaStore {
   listPeers(filter?: {
     agent_kind?: AgentKind;
     project?: string;
+    /** 项目名精确匹配（不分大小写），和 project 的子串匹配不同 */
+    project_exact?: string;
     workspace_contains?: string;
     query?: string;
     limit?: number;
+    /** 不设条数上限（给广播用：先截断再过滤会漏人，过滤要在完整结果上做） */
+    unlimited?: boolean;
     /** query 只搜项目、别名、role、summary、peer_id，不搜可能含用户输入的 topic、last_user_input */
     public_fields_only?: boolean;
   }): Peer[] {
@@ -1084,6 +1135,10 @@ export class NuntiaStore {
       // 过滤值按字面匹配：%、_ 和反斜杠都转义，配合 ESCAPE '\\'
       clauses.push(`project_lower LIKE ? ESCAPE '\\'`);
       params.push(`%${escapeLike(filter.project.toLowerCase())}%`);
+    }
+    if (filter?.project_exact) {
+      clauses.push(`project_lower = ?`);
+      params.push(filter.project_exact.toLowerCase());
     }
     if (filter?.workspace_contains) {
       clauses.push(
@@ -1110,11 +1165,13 @@ export class NuntiaStore {
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limit = Math.max(1, Math.min(filter?.limit ?? 50, 200));
-    params.push(limit);
+    const limitSql = filter?.unlimited ? "" : " LIMIT ?";
+    if (!filter?.unlimited) {
+      params.push(Math.max(1, Math.min(filter?.limit ?? 50, 200)));
+    }
 
     const rows = this.db
-      .prepare(`SELECT * FROM peers ${where} ORDER BY last_seen_at DESC LIMIT ?`)
+      .prepare(`SELECT * FROM peers ${where} ORDER BY last_seen_at DESC${limitSql}`)
       .all(...params) as Record<string, unknown>[];
 
     return rows.map((r) => this.rowToPeer(r));
@@ -1345,18 +1402,21 @@ export class NuntiaStore {
   }
 
   /**
-   * 原子认领：只有 status 仍是 queued 才改成 delivering，返回是否认领成功。
-   * 多个进程同时认领同一条，只有一个会拿到 true。
+   * 原子认领：只有 status 仍是 queued 才改成 delivering。
+   * 认领成功返回认领令牌（写进 claimed_at 的时间戳），否则返回 null。
+   * 多个进程同时认领同一条，只有一个会拿到令牌。之后 markMessageDelivered / markMessageFailed
+   * 带上这个令牌，租期过期、消息被别人重新认领后，迟到的推送结果不会改到别人的认领上。
    */
-  claimMessageForDelivery(msgId: string): boolean {
+  claimMessageForDelivery(msgId: string): string | null {
+    const token = nowIso();
     const res = this.db
       .prepare(
         `UPDATE messages
          SET status = 'delivering', delivery_attempts = delivery_attempts + 1, claimed_at = ?
          WHERE msg_id = ? AND status = 'queued'`,
       )
-      .run(nowIso(), msgId);
-    return Number(res.changes) === 1;
+      .run(token, msgId);
+    return Number(res.changes) === 1 ? token : null;
   }
 
   /**
@@ -1415,35 +1475,62 @@ export class NuntiaStore {
   /**
    * 标记已投递。只在 delivering（push 路径）或 queued（spawn 这类没有认领步骤的路径）时改；
    * acked / replied / 已 delivered 的消息状态不变。
+   * 传了 claimToken（claimMessageForDelivery 的返回值）时，只有认领仍是这一次才改。
    */
-  markMessageDelivered(msgId: string, channel: string, detail?: string): Message {
-    const res = this.db
-      .prepare(
-        `UPDATE messages
-         SET status = 'delivered',
-             delivered_at = COALESCE(delivered_at, ?),
-             last_error = NULL
-         WHERE msg_id = ? AND status IN ('delivering', 'queued')`,
-      )
-      .run(nowIso(), msgId);
+  markMessageDelivered(
+    msgId: string,
+    channel: string,
+    detail?: string,
+    claimToken?: string,
+  ): Message {
+    const res = claimToken
+      ? this.db
+          .prepare(
+            `UPDATE messages
+             SET status = 'delivered',
+                 delivered_at = COALESCE(delivered_at, ?),
+                 last_error = NULL
+             WHERE msg_id = ? AND status = 'delivering' AND claimed_at = ?`,
+          )
+          .run(nowIso(), msgId, claimToken)
+      : this.db
+          .prepare(
+            `UPDATE messages
+             SET status = 'delivered',
+                 delivered_at = COALESCE(delivered_at, ?),
+                 last_error = NULL
+             WHERE msg_id = ? AND status IN ('delivering', 'queued')`,
+          )
+          .run(nowIso(), msgId);
     if (Number(res.changes) === 1) {
       this.appendDeliveryLog(msgId, channel, "delivered", detail ?? null);
     }
     return this.getMessageById(msgId)!;
   }
 
-  /** 标记失败：只有 delivering 会回到 queued；acked / replied / delivered 一律不动。 */
-  markMessageFailed(msgId: string, channel: string, error: string): Message {
-    const res = this.db
-      .prepare(
-        `UPDATE messages
-         SET status = 'queued', claimed_at = NULL, last_error = ?
-         WHERE msg_id = ? AND status = 'delivering'`,
-      )
-      .run(error, msgId);
+  /**
+   * 标记失败：只有 delivering 会回到 queued；acked / replied / delivered 一律不动。
+   * 传了 claimToken 时，只有认领仍是这一次才改（也不会走下面“本来就是 queued”的分支）。
+   */
+  markMessageFailed(msgId: string, channel: string, error: string, claimToken?: string): Message {
+    const res = claimToken
+      ? this.db
+          .prepare(
+            `UPDATE messages
+             SET status = 'queued', claimed_at = NULL, last_error = ?
+             WHERE msg_id = ? AND status = 'delivering' AND claimed_at = ?`,
+          )
+          .run(error, msgId, claimToken)
+      : this.db
+          .prepare(
+            `UPDATE messages
+             SET status = 'queued', claimed_at = NULL, last_error = ?
+             WHERE msg_id = ? AND status = 'delivering'`,
+          )
+          .run(error, msgId);
     if (Number(res.changes) === 1) {
       this.appendDeliveryLog(msgId, channel, "failed", error);
-    } else {
+    } else if (!claimToken) {
       // spawn 等路径的消息本来就是 queued：只记录错误，状态不变
       const r2 = this.db
         .prepare(`UPDATE messages SET last_error = ? WHERE msg_id = ? AND status = 'queued'`)

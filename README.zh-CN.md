@@ -17,11 +17,13 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
 
 - [要求](#要求)
 - [安装](#安装)
+- [发出第一条消息](#发出第一条消息)
 - [更新与卸载](#更新与卸载)
 - [配置：`~/.nuntia/config.json`](#配置nuntiaconfigjson)
 - [地址格式](#地址格式)
 - [安全模型](#安全模型)
 - [已知问题](#已知问题)
+- [Nuntia 会读取哪些宿主文件](#nuntia-会读取哪些宿主文件)
 - [CLI](#cli)
 - [MCP 工具](#mcp-工具)
 - [开发](#开发)
@@ -37,6 +39,7 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
 
 - 至少装有一个宿主：Claude Code（或 Claude Desktop）、Codex、Antigravity。
 - 用 Codex 集成时，要能运行 `codex` 命令（Nuntia 通过 `codex mcp add` 注册 MCP 服务）。没有这个命令时，`nuntia install codex` 在改动任何文件之前就会停下，所以 `nuntia install all` 会报一个宿主失败；不用 Codex 的话，按名字分别安装其他宿主。`codex` 装在特殊位置时，设 `CODEX_CLI_PATH`。
+- 要叫醒空闲的 Antigravity 对话，需要 Antigravity 自带的 `agentapi` 命令。Nuntia 不会安装它。Nuntia 按这个顺序查找：`~/.gemini/antigravity/bin/agentapi.bat`（Windows），或 `~/.gemini/antigravity/bin/agentapi`、`~/.gemini/antigravity-cli/bin/agentapi`（macOS、Linux）；然后是 `ANTIGRAVITY_AGENTAPI_EXE` 指向的文件；最后是 `PATH` 里的 `agentapi`。都找不到时，Nuntia 不会向 Antigravity 对话推送消息。安装后，`nuntia doctor` 里的 `antigravity.agentapi_exists` 会显示有没有找到。
 - 只在 Windows 上测试过，见[已知问题](#已知问题)。
 
 ## 安装
@@ -146,6 +149,72 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 - **`config.json` 已经存在**（包括写坏了的）：一律不动。
 
 安装器写出的文件里，`allow_elevated_permission_modes` 固定是 `false`。
+
+## 发出第一条消息
+
+需要两个**在安装并重启宿主之后才启动**的会话。下面的例子用两个 Claude Code 会话，叫 A 和 B；受支持的宿主里任意两个会话，做法都一样。
+
+1. **找到每个会话的 `session_id`。** 所有 `nuntia_*` 工具都靠 `session_id` 认人。会话启动时，Nuntia 的 hook 会登记这个会话，并往会话上下文里放一行这样的内容（Claude Code 和 Codex 用 `SessionStart` hook；Antigravity 插件做法相同，但那一行里写的是 `conversation_id`，不是 `session_id`）：
+
+   ```text
+   [Nuntia Identity] peer_id="claude:<uuid>" handle="@claude:my-app/<alias>" project="my-app" session_id="<uuid>" workspace="<目录>". Pass session_id="claude:<uuid>" (agent_kind="claude") when calling nuntia_* MCP tools.
+   ```
+
+   要传的值是 `peer_id`（`<agent>:<id>`）。通常不用你自己输入：agent 会读到这一行，安装的规则也会让它传这个值。你自己需要时，可以问会话“你的 Nuntia 身份是什么？”，或者调用 `nuntia_whoami`。省略 `session_id` 时，MCP 服务会按这个顺序，退回读它自己进程的这些环境变量：`NUNTIA_SESSION_ID`、`CODEX_THREAD_ID`、`CODEX_SESSION_ID`、`CLAUDE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`。对 Claude Code，`SessionStart` hook 还会在 Claude Code 提供了 `CLAUDE_ENV_FILE` 时，往那个文件里追加一行 `export NUNTIA_SESSION_ID=<peer_id>`。这个值能不能传到 MCP 服务的环境里，取决于 Claude Code，所以优先用身份那一行。安装时就已经打开的会话没有这一行，请新开一个。
+
+2. **给 B 起别名。** 在会话 B 里说：
+
+   > 用 Nuntia 把这个会话登记为别名 `worker`。
+
+   agent 会调用 `nuntia_register`，参数 `alias: "worker"`。
+
+3. **在 A 里列出会话。** 在会话 A 里说：
+
+   > 调用 `nuntia_list_peers`，把结果给我看。
+
+   B 会出现在列表里，`qualified_alias` 形如 `claude:my-app/worker`。要发送的地址就是这个值前面加 `@`：`@claude:my-app/worker`（见[地址格式](#地址格式)）。
+
+4. **从 A 发送。** 在会话 A 里说：
+
+   > 调用 `nuntia_send`，发给 `@claude:my-app/worker`，主题 `hello`，正文 `Hello from A`。
+
+   用默认值（`delivery_mode: "wake"`、`requires_reply: false`）时，B 会收到一段 `[NUNTIA RELAY]` 消息，并用 `nuntia_ack` 静默确认。除非 A 设了 `requires_reply`，B 不会回复。B 空闲时会被叫醒（Claude 受[已知问题](#已知问题)里的时间限制）；否则消息在 B 下次启动或回合结束时送到。
+
+5. **在终端检查结果。** `<B peer_id>` 是第 1 步里 B 的 `peer_id`：
+
+   ```bash
+   nuntia inbox --session <B peer_id> --all
+   ```
+
+   消息的 `status` 是 `queued`（已存下，还没交给 B）、`delivered`（已交给 B）或 `acked`（B 已确认）。不加 `--all` 时，只列出未读消息。
+
+也可以不借助任何 agent，直接试数据库。下面的命令登记两个虚构的会话，再从一个往另一个排一条消息（只是存下来，不会叫醒任何会话）。没有删除 peer 的命令，所以先把 `NUNTIA_HOME` 指到一个用完即弃的目录。Nuntia 会自己创建它，你真实的 `~/.nuntia` 不受影响。在同一个终端里，bash：
+
+```bash
+export NUNTIA_HOME=~/nuntia-try
+```
+
+PowerShell：
+
+```powershell
+$env:NUNTIA_HOME = Join-Path $HOME "nuntia-try"
+```
+
+然后：
+
+```bash
+nuntia register --session demo-a --agent claude --project my-app --alias reviewer
+```
+
+```bash
+nuntia register --session demo-b --agent codex --project my-app --alias worker
+```
+
+```bash
+nuntia send --from claude:demo-a --to @codex:my-app/worker --subject hello --body "Hello from A" --mode queue
+```
+
+`nuntia peers` 和 `nuntia inbox --session codex:demo-b` 能看到结果。试完后，删掉 `nuntia-try` 目录。注意：`nuntia peers` 还会扫描真实的 Claude 和 Codex 会话文件（见 [Nuntia 会读取哪些宿主文件](#nuntia-会读取哪些宿主文件)），并把读到的内容复制进这个用完即弃的数据库。
 
 ## 更新与卸载
 
@@ -284,6 +353,27 @@ nuntia aliases agent-scoped off
 - **只在 Windows 上实测过。** macOS 和 Linux 没在真机上验证。CI 在 Windows、macOS、Ubuntu 三个平台上跑测试。
 - **没有清理过期 peer 的办法。** 没有删除或清理旧 peer 的命令，旧身份会越积越多。
 
+## Nuntia 会读取哪些宿主文件
+
+为了发现会话、检查安装状态，Nuntia 会读取宿主自己的一些文件。这些读取是**只读**的：Nuntia 以只读模式打开 SQLite 文件，也不会写本节列出的任何文件。（安装器确实会修改部分宿主文件，见[各宿主的安装器做了什么](#各宿主的安装器做了什么)；Nuntia 运行 `codex queue`、`codex exec resume` 或 `claude -p --resume` 时，由宿主程序自己写它的文件。）设了 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 时，目录跟着变。
+
+| 宿主 | 文件 | Nuntia 取走什么 |
+|---|---|---|
+| Claude Code | `~/.claude/sessions/*.json` | 会话 id、进程 id、工作目录、状态、名称和入口类型，用来判断哪些会话正在运行。 |
+| Claude Code | `~/.claude/projects/*/<uuid>.jsonl`（会话记录） | 每个文件只读开头 32 KiB 和结尾 24 KiB，而且只看最近 7 天有改动的文件（或属于正在运行的会话）：工作目录、会话标题、第一条用户消息、模型。子 agent 的记录会跳过。 |
+| Codex | `~/.codex/state_5.sqlite`（表 `threads`） | 最近 7 天有更新、未归档、且不是子 agent 的线程：id、名称、标题、第一条用户消息、工作目录、模型、最后更新时间。 |
+| Codex | `~/.codex/queue_1.sqlite`（表 `queued_items`） | Nuntia 用 `codex queue` 排进去的消息是否还在等待。 |
+| Antigravity | 无 | Nuntia 不读 Antigravity 的任何数据文件。对话通过插件的 hook 自己登记。Nuntia 检查 `agentapi` 命令是否存在（见[要求](#要求)），并运行它来推送消息；`nuntia projects --sync` 和 `nuntia_spawn` 还会运行它，查询对话所属的项目 id 和工作区。 |
+
+这些文件会在你运行 `nuntia_list_peers`、`nuntia peers`、`nuntia sync-claude`、`nuntia sync-codex`、`nuntia projects --sync`、`nuntia doctor` 时被读取，`nuntia_spawn` 要解析项目名时也会读。Claude 的 hook 会读 `sessions/*.json`，判断要不要监听消息；向 Codex 投递消息时，Nuntia 会读 `queue_1.sqlite`。回看的时间窗口默认是 7 天；`nuntia projects --sync` 和 `nuntia_spawn` 查项目时是 14 天。这样找到的工作目录也会被记成已知项目，这会放宽 `nuntia_spawn` 允许开会话的范围（见[安全模型](#安全模型)）。
+
+Codex 的两个文件名（包括数字 `5` 和 `1`）是写死在 Nuntia 里的。Codex 的某个版本改了文件名，Nuntia 在那里就找不到线程。
+
+另外两点：
+
+- `nuntia doctor` 还会读 `~/.claude.json`、`~/.claude/settings.json`、`~/.claude/CLAUDE.md`、`~/.codex/config.toml`、`~/.codex/hooks.json`、`~/.codex/AGENTS.md`，只用来报告 Nuntia 集成有没有装好。
+- 读到的内容会复制进 Nuntia 自己的数据库（`~/.nuntia/nuntia.db`）：工作目录、模型，以及名称或标题。会话没有用 `nuntia_register` 设置主题时，会话的名称，没有名称就用第一条用户消息，再没有就用标题，会作为它的主题存在本地。`nuntia_list_peers` 不返回这个推出来的主题，但本机的 `nuntia peers` 命令会显示。
+
 ## CLI
 
 完整的命令和选项运行 `nuntia help`。概览：
@@ -330,6 +420,8 @@ npm test
 ```
 
 `npm test` 先构建，再用 Node 自带的测试运行器跑 `tests/*.test.mjs`。`npm run typecheck` 运行 TypeScript 类型检查。
+
+维护者：逐步的发布清单见 [RELEASING.md](RELEASING.md)。
 
 ### 发布 Antigravity 插件前的防泄漏检查
 

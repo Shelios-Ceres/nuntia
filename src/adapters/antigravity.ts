@@ -10,7 +10,7 @@ import {
   formatSpawnPromptWindowsBatchSafe,
   formatWindowsBatchSafeNotice,
 } from "../core/envelope.js";
-import { buildCleanChildEnv } from "../core/paths.js";
+import { buildCleanChildEnv, resolveCmdExe, resolveExecutableOnPath } from "../core/paths.js";
 import { assertSafeId, assertSafeModel, parseWindowsShim } from "../core/validate.js";
 import type {
   AgentAdapter,
@@ -63,7 +63,7 @@ function planExec(
   }
   if (inv.isWindowsBat) {
     return {
-      file: "cmd.exe",
+      file: resolveCmdExe(),
       args: ["/d", "/c", inv.command, ...inv.prefixArgs, ...args],
       env: buildCleanChildEnv(extraEnv),
     };
@@ -93,10 +93,11 @@ export function resolveAgentApiCommand(
   const homeDir = options?.homeDir ?? os.homedir();
   const env = options?.env ?? process.env;
   const existsSync = options?.existsSync ?? fs.existsSync;
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
 
   const inspectExeEnv = (): AgentApiInvocation | null => {
     const exe = env.ANTIGRAVITY_AGENTAPI_EXE?.trim();
-    if (!exe || !existsSync(exe)) return null;
+    if (!exe || !pathApi.isAbsolute(exe) || !existsSync(exe)) return null;
     const base = path.basename(exe).toLowerCase();
     return {
       isWindowsBat: false,
@@ -107,14 +108,19 @@ export function resolveAgentApiCommand(
   };
 
   if (overrideCmd?.trim()) {
-    const cmd = overrideCmd.trim();
+    const raw = overrideCmd.trim();
+    // 绝对路径直接用；裸名只沿 PATH 里的绝对目录解析；带目录的相对路径不接受
+    const cmd = pathApi.isAbsolute(raw)
+      ? raw
+      : (resolveExecutableOnPath(raw, { platform, env, existsSync }) ?? raw);
+    const resolved = pathApi.isAbsolute(cmd);
     const base = path.basename(cmd).toLowerCase();
     return withDirect(
       {
         isWindowsBat: platform === "win32" && /\.(bat|cmd)$/i.test(cmd),
         command: cmd,
         prefixArgs: base.includes("language_server") ? ["agentapi"] : [],
-        exists: existsSync(cmd) || !path.isAbsolute(cmd),
+        exists: resolved && existsSync(cmd),
       },
       env,
     );
@@ -130,6 +136,19 @@ export function resolveAgentApiCommand(
     }
     const exeFallback = inspectExeEnv();
     if (exeFallback) return exeFallback;
+    const onPath = resolveExecutableOnPath("agentapi", { platform, env, existsSync });
+    if (onPath) {
+      return withDirect(
+        {
+          isWindowsBat: /\.(bat|cmd)$/i.test(onPath),
+          command: onPath,
+          prefixArgs: [],
+          exists: true,
+        },
+        env,
+      );
+    }
+    // 找不到：exists=false，调用方必须拒绝执行（不能把裸名交给系统去搜当前目录）
     return { isWindowsBat: true, command: "agentapi", prefixArgs: [], exists: false };
   }
 
@@ -147,6 +166,10 @@ export function resolveAgentApiCommand(
   const exeFallback = inspectExeEnv();
   if (exeFallback) return exeFallback;
 
+  const onPath = resolveExecutableOnPath("agentapi", { platform, env, existsSync });
+  if (onPath) {
+    return { isWindowsBat: false, command: onPath, prefixArgs: [], exists: true };
+  }
   return { isWindowsBat: false, command: "agentapi", prefixArgs: [], exists: false };
 }
 
@@ -163,6 +186,8 @@ export class AntigravityAdapter implements AgentAdapter {
   canPush(peer: Peer): boolean {
     if (peer.agent_kind !== "antigravity") return false;
     if (peer.native_id.trim().length === 0) return false;
+    // 找不到 agentapi 的绝对路径就不推送（不退回裸命令名）
+    if (!resolveAgentApiCommand(this.overrideCmd).exists) return false;
     if (this.overrideCmd) return true;
     // agentapi requires ANTIGRAVITY_LS_ADDRESS to reach the Antigravity Language Server.
     // When unavailable (e.g., inside an isolated MCP server process), return false so
@@ -177,6 +202,14 @@ export class AntigravityAdapter implements AgentAdapter {
   ): Promise<PushResult> {
     const inv = resolveAgentApiCommand(this.overrideCmd);
     const title = formatPushTitle(message, fromPeer);
+
+    if (!inv.exists) {
+      return {
+        ok: false,
+        channel: "antigravity:unavailable",
+        error: "agentapi not found: no absolute path via override, Antigravity bin dir, ANTIGRAVITY_AGENTAPI_EXE or PATH (relative PATH entries are ignored).",
+      };
+    }
 
     // 执行前校验 native_id（数据库是多进程共用的，不能只靠注册时校验）
     try {
@@ -201,6 +234,7 @@ export class AntigravityAdapter implements AgentAdapter {
           content,
         ]);
         const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+          cwd: os.homedir(),
           env: plan.env,
           timeout: this.timeoutMs,
           windowsHide: true,
@@ -223,6 +257,7 @@ export class AntigravityAdapter implements AgentAdapter {
         safeContent,
       ]);
       const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+        cwd: os.homedir(),
         env: plan.env,
         timeout: this.timeoutMs,
         windowsHide: true,
@@ -255,6 +290,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   canSpawn(): boolean {
+    if (!resolveAgentApiCommand(this.overrideCmd).exists) return false;
     if (this.overrideCmd) return true;
     return Boolean(process.env.ANTIGRAVITY_LS_ADDRESS);
   }
@@ -269,6 +305,13 @@ export class AntigravityAdapter implements AgentAdapter {
     alias?: string | null;
   }): Promise<SpawnAdapterResult> {
     const inv = resolveAgentApiCommand(this.overrideCmd);
+    if (!inv.exists) {
+      return {
+        ok: false,
+        channel: "antigravity:agentapi-spawn",
+        error: "agentapi not found: no absolute path via override, Antigravity bin dir, ANTIGRAVITY_AGENTAPI_EXE or PATH (relative PATH entries are ignored).",
+      };
+    }
     const args: string[] = ["new-conversation"];
     const spawnChannel = inv.isWindowsBat
       ? "antigravity:agentapi-spawn(win-bat)"
@@ -326,6 +369,7 @@ export class AntigravityAdapter implements AgentAdapter {
 
     try {
       const { stdout, stderr } = await execFileAsync(plan.file, plan.args, {
+        cwd: os.homedir(),
         env: plan.env,
         timeout: this.timeoutMs,
         windowsHide: true,
@@ -373,10 +417,12 @@ export class AntigravityAdapter implements AgentAdapter {
 
   async inspectPeer(nativeId: string): Promise<Record<string, unknown> | null> {
     const inv = resolveAgentApiCommand(this.overrideCmd);
+    if (!inv.exists) return null;
     try {
       assertSafeId(nativeId, { forCmd: viaCmd(inv), label: "native_id" });
       const plan = planExec(inv, ["get-conversation-metadata", nativeId]);
       const result = await execFileAsync(plan.file, plan.args, {
+        cwd: os.homedir(),
         env: plan.env,
         timeout: this.timeoutMs,
         windowsHide: true,

@@ -208,7 +208,7 @@ describe("delivery claim", () => {
       const { messages: m2 } = seed(hookStore, 1);
       assert.ok(flushStore.claimMessageForDelivery(m2[0].msg_id));
       assert.equal(hookStore.claimQueuedAsDelivered(m2[0].msg_id, "hook"), null);
-      assert.equal(flushStore.claimMessageForDelivery(m2[0].msg_id), false);
+      assert.equal(flushStore.claimMessageForDelivery(m2[0].msg_id), null);
     } finally {
       hookStore.close();
       flushStore.close();

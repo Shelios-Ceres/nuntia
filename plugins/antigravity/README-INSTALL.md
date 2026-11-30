@@ -2,6 +2,8 @@
 
 **Nuntia（青鸟）** 让 Antigravity 的多个对话（跨项目或同项目）之间可以直接、无损、自动唤醒地传话与派单：默认单向送达、空闲对话自动唤醒、全文 SHA-256 校验，本地 SQLite 留档（数据仅保存在你自己的 `~/.nuntia/`，不经第三方服务器）。
 
+> 如果你装的是 npm 包 `nuntia`，更简单的办法是运行 `nuntia install antigravity`，不用手动复制目录。完整说明见仓库根目录的主 README（`README.md`，中文版 `README.zh-CN.md`）。下面是手动安装这个插件压缩包的步骤。
+
 ---
 
 ## 环境要求

@@ -11,7 +11,14 @@ import {
 } from "../core/envelope.js";
 import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
 import { loadNuntiaConfig } from "../core/config.js";
-import { buildCleanChildEnv, ensureNuntiaDirs } from "../core/paths.js";
+import {
+  buildCleanChildEnv,
+  ensureNuntiaDirs,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  resolveExecutableOnPath,
+  safeChildCwd,
+} from "../core/paths.js";
 import { assertSafeId, assertSafeModel, sanitizeLogSegment } from "../core/validate.js";
 import {
   isReasoningEffort,
@@ -66,26 +73,47 @@ export function resolveCodexHome(
   return path.join(os.homedir(), ".codex");
 }
 
-export function resolveCodexBin(overrideBin?: string): string | null {
-  if (overrideBin?.trim()) return overrideBin.trim();
-  if (process.env.CODEX_CLI_PATH?.trim() && fs.existsSync(process.env.CODEX_CLI_PATH.trim())) {
-    return process.env.CODEX_CLI_PATH.trim();
-  }
-  if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    const defaultExe = path.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
-    if (fs.existsSync(defaultExe)) return defaultExe;
-  } else if (process.platform === "darwin") {
+/**
+ * 返回 codex 可执行文件的路径；找不到返回 null（不退回裸名 "codex"，
+ * 否则 Windows 上会先在当前目录里找同名文件）。
+ * 显式传入或环境变量给的路径必须是绝对路径；裸名只沿 PATH 里的绝对目录解析。
+ */
+export function resolveCodexBin(
+  overrideBin?: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    existsSync?: (p: string) => boolean;
+  },
+): string | null {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const existsSync = options?.existsSync ?? fs.existsSync;
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+
+  const fromExplicit = (raw: string): string | null => {
+    if (pathApi.isAbsolute(raw)) return raw;
+    return resolveExecutableOnPath(raw, { platform, env, existsSync });
+  };
+
+  if (overrideBin?.trim()) return fromExplicit(overrideBin.trim());
+  const envBin = env.CODEX_CLI_PATH?.trim();
+  if (envBin && pathApi.isAbsolute(envBin) && existsSync(envBin)) return envBin;
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || path.win32.join(os.homedir(), "AppData", "Local");
+    const defaultExe = path.win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
+    if (existsSync(defaultExe)) return defaultExe;
+  } else if (platform === "darwin") {
     const macAppBin = "/Applications/Codex.app/Contents/Resources/codex";
-    if (fs.existsSync(macAppBin)) return macAppBin;
+    if (existsSync(macAppBin)) return macAppBin;
   }
-  return "codex";
+  return resolveExecutableOnPath("codex", { platform, env, existsSync });
 }
 
 function getLogsDir(): string {
   const { homeDir } = ensureNuntiaDirs();
   const dir = path.join(homeDir, "logs");
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   return dir;
 }
 
@@ -112,6 +140,8 @@ function parseJsonlEvents(raw: string): Array<Record<string, unknown>> {
 async function launchDetachedCodexExec(params: {
   codexBin: string;
   args: string[];
+  /** 子进程工作目录；不存在时退回用户主目录，永远不用当前进程的 cwd。 */
+  cwd?: string | null;
   stdinPayload: string;
   logPrefix: string;
   waitTimeoutMs: number;
@@ -126,7 +156,7 @@ async function launchDetachedCodexExec(params: {
 }> {
   const logId = `${params.logPrefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
   const logPath = path.join(getLogsDir(), `${logId}.jsonl`);
-  const logFd = fs.openSync(logPath, "a+");
+  const logFd = fs.openSync(logPath, "a+", PRIVATE_FILE_MODE);
 
   let childExited = false;
   let exitCode: number | null = null;
@@ -137,6 +167,7 @@ async function launchDetachedCodexExec(params: {
   );
 
   const child = spawn(params.codexBin, params.args, {
+    cwd: safeChildCwd(params.cwd),
     env: childEnv,
     stdio: ["pipe", logFd, logFd],
     detached: true,
@@ -428,7 +459,7 @@ export class CodexAdapter implements AgentAdapter {
       return {
         ok: false,
         channel: "codex:unavailable",
-        error: "Codex CLI binary not found.",
+        error: "Codex CLI binary not found (no absolute path found via CODEX_CLI_PATH, default install locations or PATH; relative PATH entries are ignored).",
       };
     }
 
@@ -459,6 +490,7 @@ export class CodexAdapter implements AgentAdapter {
         codexBin,
         ["queue", "--thread", peer.native_id, "--message", content],
         {
+          cwd: os.homedir(),
           env: childEnv,
           timeout: this.timeoutMs,
           windowsHide: true,
@@ -538,6 +570,7 @@ export class CodexAdapter implements AgentAdapter {
     const resumeRes = await launchDetachedCodexExec({
       codexBin,
       args: resumeArgs,
+      cwd: resumeWorkspace,
       stdinPayload: resumePrompt,
       logPrefix: `codex-resume-${sanitizeLogSegment(peer.native_id.slice(0, 8), 8)}`,
       waitTimeoutMs: Math.min(this.spawnStartTimeoutMs, 10_000),
@@ -603,7 +636,7 @@ export class CodexAdapter implements AgentAdapter {
     const workDir =
       cleanWindowsExtendedPath(params.workspace_path) ||
       cleanWindowsExtendedPath(params.native_project_id) ||
-      process.cwd();
+      os.homedir();
 
     if (!fs.existsSync(workDir)) {
       return {
@@ -631,6 +664,7 @@ export class CodexAdapter implements AgentAdapter {
     const res = await launchDetachedCodexExec({
       codexBin,
       args,
+      cwd: workDir,
       stdinPayload: promptText,
       logPrefix: `codex-spawn-${sanitizeLogSegment(params.project_name.slice(0, 12), 12)}`,
       waitTimeoutMs: this.spawnStartTimeoutMs,

@@ -4,6 +4,7 @@
   "description": "Nuntia (青鸟 · agent-relay) — Lossless, active-wakeup inter-agent and cross-conversation messaging relay.",
   "type": "module",
   "license": "MIT",
+  "keywords": ["mcp", "claude-code", "codex", "antigravity", "agent", "messaging", "relay"],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/OWNER/nuntia.git"
@@ -34,18 +35,17 @@
     "install:claude": "npm run build && node scripts/install-claude.mjs",
     "uninstall:claude": "node scripts/uninstall-claude.mjs",
     "install:all": "npm run build && node scripts/install-antigravity.mjs && node scripts/install-codex.mjs && node scripts/install-claude.mjs",
+    "uninstall:all": "node scripts/uninstall-claude.mjs && node scripts/uninstall-codex.mjs && node scripts/uninstall-antigravity.mjs",
     "package:agy": "npm run build && node scripts/package-agy-plugin.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.1",
-    "zod": "^3.25.0"
-  },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
     "@types/node": "^22.15.0",
-    "tsup": "^8.4.0",
-    "typescript": "^5.8.3"
+    "esbuild": "^0.27.7",
+    "typescript": "^5.8.3",
+    "zod": "^3.25.0"
   }
 }

@@ -10,7 +10,7 @@
 
 #### 地址格式（阶段 1）
 
-- 新增带 agent 的地址 `@<agent>:<项目>/<别名>`，例如 `@claude:Nuntia/Nuntia-Lead`。输入时 `agy:` 等同 `antigravity:`。
+- 新增带 agent 的地址 `@<agent>:<项目>/<别名>`，例如 `@claude:my-app/reviewer`。输入时 `agy:` 等同 `antigravity:`。
 - `nuntia_list_peers`、`whoami` 等返回的 `qualified_alias` 改为带 agent 前缀的新格式。依赖旧格式字符串的脚本需要调整。
 - 旧格式 `@项目/别名` 仍然可用：
   - 只有一个会话匹配时，照常送达；
@@ -42,6 +42,14 @@
 - 会话 id、model 名在调用外部程序前要过白名单校验，含 shell 元字符的值会被拒绝。
 - `thread_id` 在 MCP 入口就按 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$` 校验，影响 `nuntia_send`、`nuntia_broadcast`、`nuntia_spawn` 等所有带 thread_id 的调用。model 名最长 100 字符；spawn 的标题会去掉开头的 `-`。之前能通过的不规范值，现在可能报 `Invalid ...` 错误。
 - 含 `/` 的 `session_id` 一律当成地址，只做精确匹配。spawn 的 `alias` 如果写成指向另一个 agent 的地址，会报错。
+
+#### 发布前审查的修复
+
+- **广播的 `project` 过滤改成精确匹配**（不分大小写），以前是子串匹配；并且不再先取前 200 个会话再过滤，同项目里较早的会话也能收到。
+- **MCP 输入有了长度上限**：body、prompt 最长 1 MB；subject、topic、role 等短字段 512–4096 字符；to、tags、attachments 等数组最多 100 项。
+- **CLI 的 `--mode` 只接受 `wake`、`queue`、`interrupt`**；取值类参数（`--body`、`--subject` 等）后面没有值时报错，以 `--` 开头的值按原样保存。
+- **找不到的外部程序不再退回裸命令名**：codex、claude、agentapi 只从 PATH 里的绝对路径目录解析，找不到就判为不可用；子进程一律显式设置工作目录。以前靠当前目录或相对 PATH 项找到的程序，现在会被判为不可用。
+- **信封格式**：正文的分隔行带上每条消息随机生成的 nonce（`--- VERBATIM BODY BEGIN [nonce] ---`），信封头里的字段去掉换行和控制字符。正文本身不变。
 
 #### 安装（发布前准备）
 

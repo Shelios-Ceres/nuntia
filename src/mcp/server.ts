@@ -38,12 +38,12 @@ const DeliveryModeSchema = z.enum(["wake", "queue", "interrupt"]);
 
 const AttachmentSchema = z.object({
   kind: z.enum(["file", "diff", "url", "snippet", "artifact"]),
-  path: z.string().optional(),
+  path: z.string().max(4096).optional(),
   line_start: z.number().int().positive().optional(),
   line_end: z.number().int().positive().optional(),
-  label: z.string().optional(),
-  content: z.string().optional(),
-  sha256: z.string().optional(),
+  label: z.string().max(1024).optional(),
+  content: z.string().max(1_048_576).optional(),
+  sha256: z.string().max(128).optional(),
 });
 
 function getDefaultAgentKind(): AgentKind {
@@ -210,7 +210,7 @@ async function main() {
     "Return the current conversation's Nuntia peer identity (peer_id, alias, workspace, unread count).",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe(
           "Your current conversation/thread ID (UUID) or canonical peer_id (e.g. antigravity:<uuid> or codex:<uuid>).",
@@ -234,26 +234,26 @@ async function main() {
     "Register or update the current conversation's alias, project_name, topic, role, summary, or tags so other conversations/agents can address it accurately as @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer). Aliases are unique within a project; once an operator enables agent-scoped aliases ('nuntia aliases agent-scoped on'), different agents may share one.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Your current conversation/thread ID (UUID) or native session ID."),
       agent_kind: AgentKindSchema.optional(),
       project_name: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Project scope name (auto-derived from workspace_path if omitted, e.g. 'my-app', 'backend')."),
       alias: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Short handle, unique within the project (per agent once agent-scoped aliases are enabled), e.g. 'backend', 'reviewer', 'my-app/reviewer', or 'claude:my-app/reviewer'."),
       topic: z
-        .string()
+        .string().max(1024)
         .optional()
         .describe("Short topic/title for this conversation (defaults to the first user message)."),
-      role: z.string().optional().describe("Short role description."),
-      summary: z.string().optional().describe("Current task summary."),
-      tags: z.array(z.string()).optional().describe("Searchable tags."),
-      workspace_path: z.string().optional().describe("Workspace root path."),
+      role: z.string().max(1024).optional().describe("Short role description."),
+      summary: z.string().max(4096).optional().describe("Current task summary."),
+      tags: z.array(z.string().max(256)).max(100).optional().describe("Searchable tags."),
+      workspace_path: z.string().max(4096).optional().describe("Workspace root path."),
     },
     async ({
       session_id,
@@ -299,15 +299,15 @@ async function main() {
     {
       agent_kind: AgentKindSchema.optional().describe("Filter by agent kind."),
       project: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Filter peers by project_name (case-insensitive substring, e.g. 'my-app' or 'backend')."),
       workspace_contains: z
-        .string()
+        .string().max(4096)
         .optional()
         .describe("Filter peers whose workspace path contains this substring."),
       query: z
-        .string()
+        .string().max(1024)
         .optional()
         .describe("Search across project, alias, role, summary, or peer_id (other sessions' topics and inputs are not searched)."),
       limit: z.number().int().min(1).max(200).optional().default(30),
@@ -353,21 +353,21 @@ async function main() {
     "Send a lossless, attributed one-way message to another conversation/agent. Defaults to delivery_mode='wake' (active push/wakeup) and requires_reply=false (one-way dispatch; channel closes after delivery).",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Sender's current conversation ID (UUID) or peer_id."),
       to: z
-        .string()
+        .string().max(512)
         .describe(
           "Target peer: @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer; agy shorthand accepted), legacy @<project>/<alias> (rejected with a candidate list if several agents share it), unique @alias, canonical peer_id (antigravity:<uuid>), or unique native_id/prefix.",
         ),
-      subject: z.string().optional().describe("Concise subject line."),
+      subject: z.string().max(1024).optional().describe("Concise subject line."),
       body: z
-        .string()
+        .string().max(1048576)
         .min(1)
         .describe("Exact verbatim message body (stored losslessly with SHA-256)."),
       attachments: z
-        .array(AttachmentSchema)
+        .array(AttachmentSchema).max(100)
         .optional()
         .describe("Structured file/diff/line-range/URL references."),
       delivery_mode: DeliveryModeSchema.optional()
@@ -455,21 +455,21 @@ async function main() {
     "Send a lossless one-way broadcast to multiple conversations/agents at once (by explicit `to` list, `project`, `tag`, `agent_kind`, or `all: true`). Automatically excludes sender, deduplicates recipients, shares one thread_id, and gives each recipient its own msg_id and silent ACK.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Sender's current conversation ID (UUID) or peer_id."),
       to: z
-        .array(z.string().min(1))
+        .array(z.string().min(1).max(512)).max(100)
         .optional()
         .describe(
           "Explicit list of target handles/IDs (e.g. ['@frontend/lead', '@backend/reviewer']).",
         ),
       project: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Broadcast to all peers in this project_name (exact case-insensitive match)."),
       tag: z
-        .string()
+        .string().max(256)
         .optional()
         .describe("Broadcast to all peers carrying this tag."),
       agent_kind: AgentKindSchema.optional().describe(
@@ -481,16 +481,16 @@ async function main() {
         .default(false)
         .describe("Set true to broadcast to ALL registered peers (excluding sender)."),
       exclude: z
-        .array(z.string().min(1))
+        .array(z.string().min(1).max(512)).max(100)
         .optional()
         .describe("Optional list of handles/IDs to exclude from this broadcast."),
-      subject: z.string().optional().describe("Concise subject line."),
+      subject: z.string().max(1024).optional().describe("Concise subject line."),
       body: z
-        .string()
+        .string().max(1048576)
         .min(1)
         .describe("Exact verbatim message body (stored losslessly with SHA-256)."),
       attachments: z
-        .array(AttachmentSchema)
+        .array(AttachmentSchema).max(100)
         .optional()
         .describe("Structured file/diff/line-range/URL references."),
       delivery_mode: DeliveryModeSchema.optional()
@@ -602,34 +602,34 @@ async function main() {
     "Start a brand-new conversation in Antigravity (own or any known project), Codex (a known project or a directory under the configured spawn.workspace_roots), Claude Code (same rule), and hand it a lossless initial task via Nuntia.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Caller's current conversation/thread ID (UUID) or peer_id."),
       project: z
-        .string()
+        .string().max(512)
         .optional()
         .describe(
           "Target project_name (e.g. 'my-app', 'backend', 'frontend') or workspace path. Omit to spawn inside your own current project.",
         ),
       workspace_path: z
-        .string()
+        .string().max(4096)
         .optional()
         .describe(
           "Explicit local workspace directory for agent_kind='codex' or 'claude'. Must be inside a known project directory or under spawn.workspace_roots in ~/.nuntia/config.json; other directories are rejected.",
         ),
       agent_kind: AgentKindSchema.optional().default(defaultAgent),
       alias: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Optional short alias to assign to the newly spawned conversation (unique within the target project; per agent once agent-scoped aliases are enabled)."),
-      role: z.string().optional().describe("Optional role description for the new conversation."),
-      tags: z.array(z.string()).optional().describe("Optional tags for the new conversation."),
+      role: z.string().max(1024).optional().describe("Optional role description for the new conversation."),
+      tags: z.array(z.string().max(256)).max(100).optional().describe("Optional tags for the new conversation."),
       title: z
-        .string()
+        .string().max(1024)
         .optional()
         .describe("Optional UI conversation title."),
       model: z
-        .string()
+        .string().max(256)
         .optional()
         .describe(
           "Optional model tier/slug/ID (e.g. 'flash', 'pro', 'gemini-4-neon-high', 'gpt-6.2-astra', 'sonnet', 'opus'). For Antigravity, reasoning effort is encoded in the model ID suffix.",
@@ -640,13 +640,13 @@ async function main() {
       permission_mode: ClaudePermissionModeSchema.optional().describe(
         "For agent_kind='claude': optional --permission-mode override (acceptEdits [default], auto, bypassPermissions, manual, dontAsk, plan). bypassPermissions/auto are refused unless spawn.allow_elevated_permission_modes is set to true in ~/.nuntia/config.json (off by default), and every such spawn is recorded in ~/.nuntia/logs/spawn-audit.log. Safely ignored for non-Claude hosts.",
       ),
-      subject: z.string().optional().describe("Optional subject line for the initial task message."),
+      subject: z.string().max(1024).optional().describe("Optional subject line for the initial task message."),
       prompt: z
-        .string()
+        .string().max(1048576)
         .min(1)
         .describe("Exact verbatim initial task/instructions for the newly spawned conversation."),
       attachments: z
-        .array(AttachmentSchema)
+        .array(AttachmentSchema).max(100)
         .optional()
         .describe("Structured file/diff/line-range/URL references handed to the new conversation."),
       requires_reply: z
@@ -740,13 +740,13 @@ async function main() {
     "Send a one-shot reply to an existing message (only use when original message has requires_reply=true or you have requested deliverables to return). Automatically links thread_id, marks original as replied, and defaults reply requires_reply=false so delivery terminates cleanly.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Replier's current conversation ID (UUID) or peer_id."),
-      msg_id: z.string().describe("The original msg_id being replied to."),
-      body: z.string().min(1).describe("Exact verbatim reply body."),
-      subject: z.string().optional(),
-      attachments: z.array(AttachmentSchema).optional(),
+      msg_id: z.string().max(256).describe("The original msg_id being replied to."),
+      body: z.string().max(1048576).min(1).describe("Exact verbatim reply body."),
+      subject: z.string().max(1024).optional(),
+      attachments: z.array(AttachmentSchema).max(100).optional(),
       delivery_mode: DeliveryModeSchema.optional().default("wake"),
       requires_reply: z.boolean().optional().default(false),
     },
@@ -803,7 +803,7 @@ async function main() {
     "Read unread or recent messages addressed to the current conversation with full lossless verbatim body, attachments, and SHA-256 verification.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Your current conversation ID (UUID) or peer_id."),
       unread_only: z.boolean().optional().default(true),
@@ -838,10 +838,10 @@ async function main() {
     "Fetch a single message by msg_id (caller must pass session_id and be its sender or recipient) with 100% lossless verbatim body, attachments, SHA-256 verification, and delivery audit logs.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Your current conversation/thread ID (UUID) or peer_id. Required: only the sender or recipient of a message may access it."),
-      msg_id: z.string().describe("Message ID (msg_...)."),
+      msg_id: z.string().max(256).describe("Message ID (msg_...)."),
     },
     async ({ session_id, msg_id }) => {
       try {
@@ -867,12 +867,13 @@ async function main() {
     "Silently acknowledge receipt/completion of a message. Updates local status to 'acked' WITHOUT waking the sender.",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Your current conversation/thread ID (UUID) or peer_id. Required: only the recipient may acknowledge."),
-      msg_id: z.string().describe("Message ID (msg_...) to acknowledge."),
+      msg_id: z.string().max(256).describe("Message ID (msg_...) to acknowledge."),
       note: z
         .string()
+        .max(4096)
         .optional()
         .describe("Optional short status note recorded in the audit log (e.g. 'applied fix')."),
     },
@@ -900,7 +901,7 @@ async function main() {
     "Inspect an entire message thread (all messages in chronological order with verbatim bodies and delivery/ACK states).",
     {
       session_id: z
-        .string()
+        .string().max(512)
         .optional()
         .describe("Your current conversation/thread ID (UUID) or peer_id. Required: you only see the messages in the thread that you sent or received."),
       thread_id: threadIdSchema.describe("Thread ID (thr_...)."),

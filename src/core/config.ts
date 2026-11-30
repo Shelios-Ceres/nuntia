@@ -33,8 +33,7 @@ export interface NuntiaConfig {
 
 export const DEFAULT_NUNTIA_CONFIG: NuntiaConfig = {
   spawn: {
-    // 代码默认关（fail-closed），需要的机器在 config.json 里显式打开。
-    // 用户 2026-11-25 定：本机保持开启（~/.nuntia/config.json 里写 true），每次使用记审计日志。
+    // 代码默认关闭（fail-closed），需要的机器在 config.json 里显式打开（写 true），每次使用记审计日志。
     allow_elevated_permission_modes: false,
     // 没有配置时只允许已登记的项目目录
     workspace_roots: [],

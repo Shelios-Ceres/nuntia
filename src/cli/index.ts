@@ -9,9 +9,7 @@ import {
   getNuntiaBlobsDir,
   getNuntiaDbPath,
   getNuntiaHome,
-  isDispatcherAlive,
   NuntiaRelay,
-  readDispatcherHeartbeat,
   readLiveClaudeSessions,
   resolveAgentApiCommand,
   resolveClaudeBin,
@@ -135,7 +133,7 @@ Usage:
   nuntia uninstall <claude|codex|antigravity|all>
   nuntia doctor
 
-Addresses: @<agent>:<project>/<alias> (e.g. @claude:Nuntia/Nuntia-Lead; agy shorthand accepted).
+Addresses: @<agent>:<project>/<alias> (e.g. @claude:my-app/reviewer; agy shorthand accepted).
 "aliases agent-scoped on" lets different agents share an alias in one project. Turn it on only after
 every host (Claude, Antigravity, Codex) runs this version; older builds would silently rename
 or misroute same-named peers. "on" checks the Claude, Codex and Antigravity copies first;
@@ -186,6 +184,43 @@ function runHostInstaller(action: "install" | "uninstall", hostArg: string | und
   return failed > 0 ? 1 : 0;
 }
 
+const DELIVERY_MODES: readonly DeliveryMode[] = ["wake", "queue", "interrupt"];
+
+/** 解析 --mode：没传就是 wake；传了就必须是 wake / queue / interrupt，否则报错（不悄悄退回 wake）。 */
+function parseDeliveryModeFlag(value: string | boolean | undefined): DeliveryMode {
+  if (value === undefined) return "wake";
+  if (typeof value === "string" && (DELIVERY_MODES as readonly string[]).includes(value)) {
+    return value as DeliveryMode;
+  }
+  throw new Error(
+    `Invalid --mode ${typeof value === "string" ? `"${value}"` : "(missing value)"}. Supported values: ${DELIVERY_MODES.join(", ")}.`,
+  );
+}
+
+/**
+ * doctor 用的只读心跳检查：dispatcher.ts 的 readDispatcherHeartbeat 会先 ensureNuntiaDirs()（建 home 和 blobs 目录），
+ * doctor 不该有这种副作用，所以这里直接读文件，判断规则和 isDispatcherAlive 一致。
+ */
+function readHeartbeatReadOnly(agentKind: AgentKind): {
+  heartbeat: Record<string, unknown> | null;
+  alive: boolean;
+} {
+  let heartbeat: Record<string, unknown> | null = null;
+  try {
+    const raw = fs.readFileSync(
+      path.join(getNuntiaHome(), `dispatcher-${agentKind}.heartbeat.json`),
+      "utf8",
+    );
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object") heartbeat = parsed as Record<string, unknown>;
+  } catch {
+    heartbeat = null;
+  }
+  if (!heartbeat || !heartbeat.has_ls_env) return { heartbeat, alive: false };
+  const age = Date.now() - Date.parse(String(heartbeat.updated_at));
+  return { heartbeat, alive: Number.isFinite(age) && age >= -2_000 && age <= 5_000 };
+}
+
 async function main(): Promise<void> {
   const { command, positionals, flags } = parseArgs(process.argv.slice(2));
 
@@ -201,6 +236,7 @@ async function main(): Promise<void> {
   }
 
   if (command === "doctor") {
+    const agyDispatcher = readHeartbeatReadOnly("antigravity");
     const pluginDir = antigravityPluginDir();
     const agentApiInv = resolveAgentApiCommand();
     const agentApiBat = path.join(os.homedir(), ".gemini", "antigravity", "bin", "agentapi.bat");
@@ -295,8 +331,8 @@ async function main(): Promise<void> {
           antigravity: {
             plugin_dir: pluginDir,
             plugin_installed: fs.existsSync(path.join(pluginDir, "plugin.json")),
-            dispatcher_alive: isDispatcherAlive("antigravity"),
-            dispatcher_heartbeat: readDispatcherHeartbeat("antigravity"),
+            dispatcher_alive: agyDispatcher.alive,
+            dispatcher_heartbeat: agyDispatcher.heartbeat,
             env_agentapi_exe: Boolean(process.env.ANTIGRAVITY_AGENTAPI_EXE),
             env_conversation_id: process.env.ANTIGRAVITY_CONVERSATION_ID ?? null,
             agentapi_command: agentApiInv.command,
@@ -508,7 +544,7 @@ async function main(): Promise<void> {
         to,
         body,
         subject: typeof flags.subject === "string" ? flags.subject : undefined,
-        delivery_mode: (typeof flags.mode === "string" ? flags.mode : "wake") as DeliveryMode,
+        delivery_mode: parseDeliveryModeFlag(flags.mode),
         requires_reply: Boolean(flags["requires-reply"]),
         thread_id: typeof flags.thread === "string" ? flags.thread : undefined,
       });
@@ -548,7 +584,7 @@ async function main(): Promise<void> {
         exclude: excludeList,
         body,
         subject: typeof flags.subject === "string" ? flags.subject : undefined,
-        delivery_mode: (typeof flags.mode === "string" ? flags.mode : "wake") as DeliveryMode,
+        delivery_mode: parseDeliveryModeFlag(flags.mode),
         requires_reply: Boolean(flags["requires-reply"]),
         thread_id: typeof flags.thread === "string" ? flags.thread : undefined,
       });
@@ -567,7 +603,7 @@ async function main(): Promise<void> {
         from_peer_id: from,
         msg_id: msgId,
         body,
-        delivery_mode: (typeof flags.mode === "string" ? flags.mode : "wake") as DeliveryMode,
+        delivery_mode: parseDeliveryModeFlag(flags.mode),
       });
       console.log(JSON.stringify(res, null, 2));
       return;

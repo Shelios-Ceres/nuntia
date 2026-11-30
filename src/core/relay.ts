@@ -339,7 +339,26 @@ export class NuntiaRelay {
     };
 
     const adapter = this.adapters.get(toPeer.agent_kind);
-    if (!adapter || !(await adapter.canPush(toPeer))) {
+    let pushable = false;
+    if (adapter) {
+      try {
+        pushable = await adapter.canPush(toPeer);
+      } catch (err) {
+        // canPush 抛异常：这一条按失败处理（消息留在队列里），不要让整批 flushPending 跟着 reject
+        const errText = `canPush threw: ${err instanceof Error ? err.message : String(err)}`;
+        this.store.appendDeliveryLog(message.msg_id, adapter.kind, "failed", errText);
+        return {
+          message: this.store.getMessageById(message.msg_id)!,
+          from_peer: sender,
+          to_peer: toPeer,
+          push_attempted: false,
+          push_succeeded: false,
+          delivery_channel: "mailbox",
+          warning: `Could not check whether ${adapter.kind} can push (${errText}). Message remains durably queued in mailbox.`,
+        };
+      }
+    }
+    if (!adapter || !pushable) {
       const msg =
         (adapter ? adapter.describeDeferral?.(toPeer) : null) ??
         (toPeer.agent_kind === "t3code"
@@ -360,7 +379,8 @@ export class NuntiaRelay {
 
     // 原子认领：以数据库里的当前状态为准，不信传进来的（可能已过期的）message 快照。
     // 认领失败说明别的进程已经在投或者已经投完，直接跳过。
-    if (!this.store.claimMessageForDelivery(message.msg_id)) return null;
+    const claimToken = this.store.claimMessageForDelivery(message.msg_id);
+    if (!claimToken) return null;
 
     let pushRes: PushResult;
     try {
@@ -377,6 +397,7 @@ export class NuntiaRelay {
         message.msg_id,
         pushRes.channel,
         pushRes.detail,
+        claimToken,
       );
       return {
         message: updated,
@@ -407,6 +428,7 @@ export class NuntiaRelay {
       message.msg_id,
       pushRes.channel,
       pushRes.error ?? "Push failed",
+      claimToken,
     );
     return {
       message: failed,
@@ -445,10 +467,24 @@ export class NuntiaRelay {
       const toPeer = this.store.getPeerById(msg.to_peer_id);
       if (!toPeer) continue;
       const fromPeer = this.store.getPeerById(msg.from_peer_id);
-      const res = await this.enqueueForPeer(toPeer.peer_id, () =>
-        this.deliverMessageInternal(msg, fromPeer, toPeer),
-      );
-      if (res) results.push(res);
+      try {
+        const res = await this.enqueueForPeer(toPeer.peer_id, () =>
+          this.deliverMessageInternal(msg, fromPeer, toPeer),
+        );
+        if (res) results.push(res);
+      } catch (err) {
+        // 单条出错按失败处理，继续下一条
+        try {
+          this.store.appendDeliveryLog(
+            msg.msg_id,
+            "mailbox",
+            "failed",
+            `flushPending error: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } catch {
+          // 日志也写不进去时不再往外抛
+        }
+      }
     }
     return results;
   }
@@ -536,18 +572,17 @@ export class NuntiaRelay {
     }
 
     if (hasFilter) {
-      const candidates = this.store.listPeers({
-        agent_kind: input.agent_kind,
-        limit: 200,
-      });
+      // project 在 SQL 里精确过滤，不设条数上限：先截断再过滤会在 peer 多时悄悄漏发。
       const projWanted = input.project?.trim().toLowerCase();
       const tagWanted = input.tag?.trim().toLowerCase();
+      const candidates = this.store.listPeers({
+        agent_kind: input.agent_kind,
+        project_exact: projWanted || undefined,
+        unlimited: true,
+      });
 
       for (const peer of candidates) {
         if (excludedIds.has(peer.peer_id)) continue;
-        if (projWanted && peer.project_name.toLowerCase() !== projWanted) {
-          continue;
-        }
         if (
           tagWanted &&
           !peer.tags.some((t) => t.trim().toLowerCase() === tagWanted)
@@ -1011,46 +1046,80 @@ export class NuntiaRelay {
       };
     }
 
-    const newPeer = this.store.upsertPeer({
-      agent_kind: req.agent_kind,
-      native_id: res.native_id,
-      project_name: req.project_name,
-      alias: req.alias ?? undefined,
-      role: req.role ?? undefined,
-      tags: req.tags.length > 0 ? req.tags : undefined,
-      topic: req.title ?? message.subject,
-      workspace_path: req.workspace_path,
-      model: req.model ?? undefined,
-      status: "active",
-      metadata: {
-        projectId: req.native_project_id,
-        spawnedBy: req.from_peer_id,
-        spawnId: req.spawn_id,
-        ...(req.effort ? { reasoningEffort: req.effort } : {}),
-      },
-    });
+    // 会话已经建出来了：收尾无论哪一步出错，spawn 请求最后都必须是 completed 或 failed，
+    // 不能卡在 spawning 把同一批里后面的请求也拖住。
+    const nativeId = res.native_id;
+    let warning: string | undefined;
+    try {
+      const peerInput = {
+        agent_kind: req.agent_kind,
+        native_id: nativeId,
+        project_name: req.project_name,
+        role: req.role ?? undefined,
+        tags: req.tags.length > 0 ? req.tags : undefined,
+        topic: req.title ?? message.subject,
+        workspace_path: req.workspace_path,
+        model: req.model ?? undefined,
+        status: "active" as const,
+        metadata: {
+          projectId: req.native_project_id,
+          spawnedBy: req.from_peer_id,
+          spawnId: req.spawn_id,
+          ...(req.effort ? { reasoningEffort: req.effort } : {}),
+        },
+      };
+      let newPeer: Peer;
+      try {
+        newPeer = this.store.upsertPeer({ ...peerInput, alias: req.alias ?? undefined });
+      } catch (err) {
+        if (!req.alias) throw err;
+        // 预检之后别名被别人占了（并发 spawn）：会话已经建好，退回自动编号，不要卡住请求
+        newPeer = this.store.upsertPeer(peerInput);
+        warning = `Alias "${req.alias}" was taken by another peer while spawning (${err instanceof Error ? err.message : String(err)}); registered as "@${newPeer.qualified_alias}" instead.`;
+      }
 
-    this.store.updateMessageRecipient(message.msg_id, newPeer.peer_id);
-    const deliveredMsg = this.store.markMessageDelivered(
-      message.msg_id,
-      res.channel,
-      res.detail,
-    );
-    const completedSpawn = this.store.markSpawnCompleted(
-      req.spawn_id,
-      newPeer.peer_id,
-      res.native_id,
-    );
+      this.store.updateMessageRecipient(message.msg_id, newPeer.peer_id);
+      const deliveredMsg = this.store.markMessageDelivered(
+        message.msg_id,
+        res.channel,
+        res.detail,
+      );
+      const completedSpawn = this.store.markSpawnCompleted(
+        req.spawn_id,
+        newPeer.peer_id,
+        nativeId,
+      );
 
-    return {
-      spawn: completedSpawn,
-      message: deliveredMsg,
-      from_peer: fromPeer,
-      new_peer: newPeer,
-      executed: true,
-      succeeded: true,
-      channel: res.channel,
-    };
+      return {
+        spawn: completedSpawn,
+        message: deliveredMsg,
+        from_peer: fromPeer,
+        new_peer: newPeer,
+        executed: true,
+        succeeded: true,
+        channel: res.channel,
+        ...(warning ? { warning } : {}),
+      };
+    } catch (err) {
+      const errText = `Spawned conversation ${nativeId} but could not finish registering it: ${err instanceof Error ? err.message : String(err)}`;
+      const failedSpawn = this.store.markSpawnFailed(req.spawn_id, errText);
+      let failedMsg: Message = message;
+      try {
+        failedMsg = this.store.markMessageFailed(message.msg_id, res.channel, errText);
+      } catch {
+        // 消息状态也写不了时，至少保证 spawn 请求已经是 failed
+      }
+      return {
+        spawn: failedSpawn,
+        message: failedMsg,
+        from_peer: fromPeer,
+        new_peer: null,
+        executed: true,
+        succeeded: false,
+        channel: res.channel,
+        warning: errText,
+      };
+    }
   }
 
   async flushPendingSpawns(agentKind?: AgentKind): Promise<SpawnResult[]> {
@@ -1120,7 +1189,7 @@ export class NuntiaRelay {
     assertNotLegacyT3(agentKind);
     const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
     // 权限模式：最先检查，被拒时既不留下消息，也不会把目录登记成项目。
-    // bypassPermissions / auto 由 spawn.allow_elevated_permission_modes 控制：代码默认关，本机配置里打开（用户 2026-11-25 定），每次使用都记一行审计日志。
+    // bypassPermissions / auto 由 spawn.allow_elevated_permission_modes 控制：代码默认关闭，需要的机器在 config.json 里显式打开，每次使用都记一行审计日志。
     const normalizedPermissionMode: ClaudePermissionMode | null =
       input.permission_mode?.trim()
         ? resolveClaudePermissionMode(input.permission_mode)
@@ -1287,9 +1356,9 @@ export class NuntiaRelay {
         .join(", ");
       const hint =
         agentKind === "codex"
-          ? `Pass workspace_path="d:/YourProject" to spawn Codex in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
+          ? `Pass workspace_path="/path/to/my-app" to spawn Codex in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
           : agentKind === "claude"
-            ? `Pass workspace_path="d:/YourProject" to spawn Claude Code in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
+            ? `Pass workspace_path="/path/to/my-app" to spawn Claude Code in a known project or under spawn.workspace_roots. Known projects: ${known || "(none)"}.`
             : `Open at least one conversation in that project in Antigravity first so Nuntia records its projectId. Known spawnable projects: ${known || "(none yet)"}.`;
       throw new Error(`Project "${requestedProject}" could not be resolved for ${agentKind}. ${hint}`);
     }
@@ -1338,6 +1407,18 @@ export class NuntiaRelay {
       input.prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 80) ||
       "Spawned Task";
 
+    // effort 先校验：不合法时直接报错，不留下孤儿消息
+    const rawEffort = input.effort?.trim().toLowerCase();
+    let normalizedEffort: ReasoningEffort | null = null;
+    if (rawEffort) {
+      if (!isReasoningEffort(rawEffort)) {
+        throw new Error(
+          `Invalid reasoning effort "${input.effort}". Supported values: ${REASONING_EFFORTS.join(", ")}.`,
+        );
+      }
+      normalizedEffort = rawEffort;
+    }
+
     // 3. Pre-create lossless initial message BEFORE calling new-conversation so the
     // spawned session can immediately call nuntia_get_message(msg_id) with zero race.
     const msg = this.store.createMessage({
@@ -1354,17 +1435,6 @@ export class NuntiaRelay {
       hop_count: 0,
       loop_guard_triggered: false,
     });
-
-    const rawEffort = input.effort?.trim().toLowerCase();
-    let normalizedEffort: ReasoningEffort | null = null;
-    if (rawEffort) {
-      if (!isReasoningEffort(rawEffort)) {
-        throw new Error(
-          `Invalid reasoning effort "${input.effort}". Supported values: ${REASONING_EFFORTS.join(", ")}.`,
-        );
-      }
-      normalizedEffort = rawEffort;
-    }
 
     const spawnReq = this.store.createSpawnRequest({
       from_peer_id: fromPeer.peer_id,
