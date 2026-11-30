@@ -357,6 +357,19 @@ describe("M5: nuntia_list_peers 不暴露别的会话的输入", () => {
       const msgParsed = JSON.parse(msgText);
       assert.equal(msgParsed.from_peer.peer_id, "antigravity:hooked-1");
       assert.equal(msgParsed.from_peer.topic, null);
+
+      // whoami 的 session_id 可以冒用：拿别人的 id 去问，也不能带出它的输入和推断出来的 topic
+      rpc({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "nuntia_whoami", arguments: { session_id: "antigravity:hooked-1" } },
+      });
+      const whoResp = await waitFor(5);
+      assert.ok(whoResp, "expected whoami response");
+      const whoText = whoResp.result.content[0].text;
+      assert.ok(!whoText.includes("SECRET-PROMPT-TEXT"), whoText.slice(0, 200));
+      assert.equal(JSON.parse(whoText).peer.topic, null);
     } finally {
       const exited = new Promise((resolve) => child.once("exit", resolve));
       child.kill();

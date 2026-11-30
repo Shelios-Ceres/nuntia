@@ -162,10 +162,13 @@ function toPublicPeer(p: Peer | null | undefined) {
   };
 }
 
-/** whoami / register 返回调用方自己的完整信息，只去掉 last_user_input（session_id 可以冒用）。 */
+/**
+ * whoami / register 返回调用方自己的信息。session_id 可以冒用，所以和 toPublicPeer 一样：
+ * 去掉 last_user_input，topic 只在显式设置时返回（从用户输入推出来的不返回）。
+ */
 function withoutUserInput(p: Peer): Omit<Peer, "last_user_input"> {
   const { last_user_input: _omit, ...rest } = p;
-  return rest;
+  return { ...rest, topic: p.metadata?.topicSource === "explicit" ? p.topic : null };
 }
 
 function textResult(data: unknown) {
