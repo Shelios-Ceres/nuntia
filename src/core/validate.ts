@@ -69,7 +69,7 @@ export function sanitizeLogSegment(raw: string, maxLen = 40): string {
   return cleaned || "x";
 }
 
-/** 给 cmd.exe 兜底路径用：去掉 cmd 元字符和换行（与 envelope 里的 sanitizeForWindowsBatch 一致）。 */
+/** 给 cmd.exe 兜底路径用：去掉 cmd 元字符和换行（和 envelope 里的 sanitizeForWindowsBatch 基本一致；那边另外去掉了作字段分隔符的 `;`）。 */
 export function sanitizeForCmdArg(input: string): string {
   return input
     .replace(/[\r\n\t]+/g, " ")

@@ -143,7 +143,11 @@ function protectedSpawnDirs(): {
     autorunDirs: [
       { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Microsoft", "Windows", "Start Menu", "Programs", "Startup"), label: "the Windows Startup folder" },
       { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Claude"), label: "the Claude Desktop config directory" },
+      { dir: path.join(home, "Library", "Application Support", "Claude"), label: "the Claude Desktop config directory (macOS)" },
+      { dir: path.join(home, ".config", "Claude"), label: "the Claude Desktop config directory (Linux)" },
       { dir: path.join(home, "Documents", "PowerShell"), label: "the PowerShell profile directory" },
+      { dir: path.join(home, "OneDrive", "Documents", "PowerShell"), label: "the PowerShell profile directory (OneDrive)" },
+      { dir: path.join(home, "OneDrive", "Documents", "WindowsPowerShell"), label: "the Windows PowerShell profile directory (OneDrive)" },
       { dir: path.join(home, "Documents", "WindowsPowerShell"), label: "the Windows PowerShell profile directory" },
       { dir: path.join(home, ".ssh"), label: "~/.ssh" },
       { dir: path.join(home, ".config", "autostart"), label: "the XDG autostart directory" },

@@ -532,9 +532,10 @@ describe("CLI", () => {
     const env = createTempEnv();
     const home = path.join(env.dir, "never-created");
     try {
+      const { NUNTIA_DB_PATH: _ignored, ...parentEnv } = process.env;
       const r = spawnSync(process.execPath, [cli, "doctor"], {
         env: {
-          ...process.env,
+          ...parentEnv,
           NUNTIA_HOME: home,
           CODEX_HOME: path.join(env.dir, "codex-home"),
           CLAUDE_CONFIG_DIR: path.join(env.dir, "claude-home"),

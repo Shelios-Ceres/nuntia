@@ -300,7 +300,8 @@ export function rmdirIfEmpty(dir) {
 function lookupOnPath(name) {
   // 只认 PATH 里的绝对路径目录（相对项会落到当前目录）；Windows 上只认 .exe/.com，
   // .cmd/.bat 外壳不经 shell 跑不起来，而经 shell 又有注入风险。
-  const exts = process.platform === "win32" ? [".exe", ".com"] : [""];
+  const exts =
+    process.platform !== "win32" ? [""] : /\.(exe|com)$/i.test(name) ? [""] : [".exe", ".com"];
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!dir || !path.isAbsolute(dir)) continue;
     for (const ext of exts) {

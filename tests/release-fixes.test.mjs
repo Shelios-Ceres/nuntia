@@ -188,7 +188,11 @@ describe("安全复审（2026-11-30）的补充修复", () => {
         process.env.LOCALAPPDATA = dir;
         delete process.env.CODEX_CLI_PATH;
         assert.equal(resolveCodexBin().bin, null);
-        fs.writeFileSync(path.join(dir, "codex.exe"), "");
+        // 用 node.exe 冒充 codex.exe：`--version` 能跑通
+        fs.copyFileSync(process.execPath, path.join(dir, "codex.exe"));
+        assert.equal(resolveCodexBin().bin, path.join(dir, "codex.exe"));
+        // CODEX_CLI_PATH 写成不带路径的 codex.exe 也能找到
+        process.env.CODEX_CLI_PATH = "codex.exe";
         assert.equal(resolveCodexBin().bin, path.join(dir, "codex.exe"));
       } finally {
         for (const [k, v] of Object.entries(saved)) {

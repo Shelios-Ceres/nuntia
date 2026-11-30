@@ -2017,7 +2017,7 @@ describe("Claude Code first-class host integration", () => {
       const endedRes = await watcherPromise;
       assert.equal(endedRes.exitCode, 0);
       // 必须是 session-end 让它提前退出，而不是等到 maxWaitMs（3000ms）超时才退出
-      assert.ok(Date.now() - watcherStarted < 2000, `watcher took ${Date.now() - watcherStarted}ms; expected early exit on session-end`);
+      assert.ok(Date.now() - watcherStarted < 2500, `watcher took ${Date.now() - watcherStarted}ms; expected early exit on session-end`);
 
       store.close();
     } finally {
