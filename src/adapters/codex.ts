@@ -17,6 +17,7 @@ import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   resolveExecutableOnPath,
+  isRemoteOrDevicePath,
   safeChildCwd,
 } from "../core/paths.js";
 import { assertSafeId, assertSafeModel, sanitizeLogSegment } from "../core/validate.js";
@@ -638,7 +639,7 @@ export class CodexAdapter implements AgentAdapter {
       cleanWindowsExtendedPath(params.native_project_id) ||
       os.homedir();
 
-    if (!fs.existsSync(workDir)) {
+    if (isRemoteOrDevicePath(workDir) || !fs.existsSync(workDir)) {
       return {
         ok: false,
         channel: "codex:exec-spawn",

@@ -132,7 +132,7 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 | `CLAUDE_CONFIG_DIR` | Claude 的配置目录。设了以后，MCP 条目写到 `$CLAUDE_CONFIG_DIR/.claude.json`，而不是 `~/.claude.json`。 | `~/.claude` |
 | `CODEX_HOME` | Codex 的主目录。 | `~/.codex` |
 | `NUNTIA_GEMINI_HOME` | Antigravity 插件所用的 `.gemini` 目录位置（安装和卸载都认）。 | `~/.gemini` |
-| `T3CODE_HOME` | 遗留项。T3 Code 已不再支持，这个变量现在只用作 spawn 始终拒绝的受保护目录（见“已知问题”）。 | `~/.t3` |
+| `T3CODE_HOME` | 遗留项。T3 Code 已不再支持，这个变量现在只用作 spawn 始终拒绝的受保护目录（见“安全模型”）。 | `~/.t3` |
 | `NUNTIA_HOME` | Nuntia 自己的数据目录（数据库、`config.json`、日志）。 | `~/.nuntia` |
 | `NUNTIA_DB_PATH` | 只改数据库文件路径。 | `<NUNTIA_HOME>/nuntia.db` |
 | `NUNTIA_CLAUDE_REWAKE` | 设为 `0` 时，给 Claude 安装时不装 `asyncRewake` hook。 | 默认安装 |
@@ -236,7 +236,7 @@ nuntia install all
 nuntia uninstall <host>
 ```
 
-在源码仓库里用 `npm run uninstall:<host>`，`<host>` 只能是 `claude`、`codex`、`antigravity`（没有 `all`，也不认 `agy` 简写；要全部卸载就用 `node dist/cli.mjs uninstall all`）。
+在源码仓库里用 `npm run uninstall:<host>`，`<host>` 可以是 `claude`、`codex`、`antigravity` 或 `all`（`npm run uninstall:all`），不认 `agy` 简写。
 
 卸载会撤回这些内容：
 
@@ -329,7 +329,7 @@ nuntia aliases agent-scoped off
 
 - **提权模式默认关。** 以 `bypassPermissions` 或 `auto` 模式开 Claude 会话，除非 `config.json` 里 `spawn.allow_elevated_permission_modes` 为 `true`，否则被拒绝。没有配置文件或配置写坏，都按关处理。排队中的 spawn 请求，真正执行时会按这个开关再检查一次。其他 spawn 默认用 Claude 的 `acceptEdits` 模式，新会话可以不经询问就修改工作目录里的文件。
 - **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目；所以只要你在家目录或盘符根目录启动过一次，整棵目录树都会被放行。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 的 spawn 不做这项检查，只过下面的“始终拒绝”清单。
-- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`；T3 Code 已不再支持，但这个目录仍受保护），以及它们的任意子目录和任意上级目录。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。
+- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`；T3 Code 已不再支持，但这个目录仍受保护），以及它们的任意子目录和任意上级目录。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，而且在访问文件系统之前就拒绝，spawn 请求没法让 Nuntia 去连远程主机。
 - **叫醒已退出的会话默认关。** 给一个没在运行的 Claude 会话或 Codex 线程发 `wake` 消息，除非 `config.json` 里 `delivery.allow_headless_resume` 为 `true`，否则**不会**恢复它（没有配置文件、配置写坏、值不是布尔，都按关处理）。消息保持 `queued`（返回结果会说“已入队，未恢复运行（allow_headless_resume 关闭）”；这不算投递失败，之后的 flush 也不会再推），等那个会话下次启动或回合结束时由它的 hook 取走。正在运行的会话不受影响。对 Codex 来说，发现线程没在运行时，Codex 自己的队列（`codex queue`）里可能已经有一份副本，线程之后运行时这条消息可能出现两次。开关打开时，每次恢复前先往审计日志追加一行 `headless_resume`（见下）；这一行写不进去，就不恢复，消息保持 queued。
 - **审计日志。** 每次以 `bypassPermissions` 或 `auto` 模式 spawn Claude 会话，都会往 `~/.nuntia/logs/spawn-audit.log` 追加一行 JSON。字段：`ts`、`from`、`from_peer_id`、`agent_kind`、`workspace`、`permission_mode`、`spawn_id`。日志写不进去时，拒绝 spawn。每次恢复已退出的会话（开关打开时）也往同一个文件追加一行，`event` 为 `"headless_resume"`，字段：`ts`、`from`、`from_peer_id`、`to_peer_id`、`agent_kind`、`workspace`、`permission_mode`（Codex 写 `codex-config`）、`msg_id`。`from` 是调用方自报的身份，而且日志所在目录可能被 spawn 出来的会话改写，所以它只是记录，不能当作防篡改的证据。
 - **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。

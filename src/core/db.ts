@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ensureNuntiaDirs } from "./paths.js";
+import { ensureNuntiaDirs, isRemoteOrDevicePath } from "./paths.js";
 import { assertSafeId } from "./validate.js";
 import { sha256Text } from "./envelope.js";
 import { formatQualifiedAlias, parseAgentAddress } from "./address.js";
@@ -76,6 +76,8 @@ function sanitizeSegment(raw: string, fallback = "session"): string {
 }
 
 function pathStillExists(p: string): boolean {
+  // L3：不对远程路径做文件系统访问；按“还在”处理，项目路径保持不变（M2 偏保守）
+  if (isRemoteOrDevicePath(p)) return true;
   try {
     return fs.existsSync(p);
   } catch {
@@ -972,7 +974,9 @@ export class NuntiaStore {
     return rows
       .map((r) => {
         const p = this.rowToPeer(r);
-        const topicPart = p.topic ? ` topic="${p.topic.slice(0, 40)}"` : "";
+        // 只显示显式设置的 topic：推断出来的 topic 取自会话的用户输入，不能经报错带给别的调用方（M5）。
+        const topic = p.metadata?.topicSource === "explicit" ? p.topic : null;
+        const topicPart = topic ? ` topic="${topic.slice(0, 40)}"` : "";
         return `@${p.qualified_alias} (${p.peer_id}${topicPart})`;
       })
       .join(", ");
@@ -1368,6 +1372,8 @@ export class NuntiaStore {
     const clauses = [
       `m.status = 'queued'`,
       `m.delivery_mode IN ('wake', 'interrupt')`,
+      // T3 Code 已移除：发给遗留 t3code peer 的消息永远推不出去，不要每次 flush 都重选、占掉名额
+      `p.agent_kind <> 't3code'`,
     ];
     const params: (string | number)[] = [];
     if (options?.excludeHeadlessDeferred) {

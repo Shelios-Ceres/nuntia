@@ -115,14 +115,15 @@ function sanitizeForWindowsBatch(input: string): string {
   // Remove characters that cmd.exe / .bat files interpret or break on.
   return input
     .replace(/[\r\n\t]+/g, " ")
-    .replace(/[%^&|<>!"`]/g, "")
+    // `;` 是兜底通知里的字段分隔符，去掉才能防止伪造 from= 等字段
+    .replace(/[%^&|<>!"`;]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 function isBatchSafeShortText(text: string): boolean {
   if (text.length === 0 || text.length > BAT_INLINE_MAX_CHARS) return false;
-  return !/[\r\n%^&|<>!"`]/.test(text);
+  return !/[\r\n%^&|<>!"`;]/.test(text);
 }
 
 /**

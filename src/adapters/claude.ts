@@ -16,6 +16,7 @@ import {
   PRIVATE_FILE_MODE,
   resolveCmdExe,
   resolveExecutableOnPath,
+  isRemoteOrDevicePath,
   safeChildCwd,
 } from "../core/paths.js";
 import {
@@ -937,7 +938,7 @@ export class ClaudeAdapter implements AgentAdapter {
       cleanWindowsExtendedPath(peer.workspace_path) ||
       cleanWindowsExtendedPath(peer.cwd);
     const workDir =
-      rawWorkDir && fs.existsSync(rawWorkDir) ? rawWorkDir : os.homedir();
+      rawWorkDir && !isRemoteOrDevicePath(rawWorkDir) && fs.existsSync(rawWorkDir) ? rawWorkDir : os.homedir();
 
     const forCmd = planClaudeLaunch(bin.command).forCmd;
     try {
@@ -1029,7 +1030,7 @@ export class ClaudeAdapter implements AgentAdapter {
       cleanWindowsExtendedPath(params.native_project_id) ||
       os.homedir();
 
-    if (!fs.existsSync(workDir)) {
+    if (isRemoteOrDevicePath(workDir) || !fs.existsSync(workDir)) {
       return {
         ok: false,
         channel: "claude:print-spawn",

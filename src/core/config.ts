@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getNuntiaHome } from "./paths.js";
+import { getNuntiaHome, isRemoteOrDevicePath } from "./paths.js";
 
 /**
  * Nuntia 本机配置：`<NUNTIA_HOME>/config.json`（默认 `~/.nuntia/config.json`）。
@@ -96,6 +96,8 @@ function stripExtendedPrefix(p: string): string {
  */
 function realPath(p: string): string {
   const resolved = path.resolve(stripExtendedPrefix(p));
+  // L3：远程/设备路径不碰文件系统，免得发起 SMB 连接
+  if (isRemoteOrDevicePath(stripExtendedPrefix(p))) return resolved;
   const rest: string[] = [];
   let cur = resolved;
   for (;;) {
@@ -141,12 +143,13 @@ function protectedSpawnDirs(): { home: string; subtreeDirs: Array<{ dir: string;
  * 及其子目录和上级目录。命中就抛错并说明是哪条规则。
  */
 export function assertSpawnWorkspaceNotProtected(workspace: string): void {
-  const real = realPath(workspace);
   const refuse = (rule: string): never => {
     throw new Error(
       `Spawn workspace "${workspace}" is refused: ${rule}. This rule always applies, regardless of known projects or spawn.workspace_roots.`,
     );
   };
+  if (isRemoteOrDevicePath(stripExtendedPrefix(workspace))) refuse("it is a UNC, network or device path");
+  const real = realPath(workspace);
   if (path.parse(real).root === real) refuse("it is a filesystem/drive root");
   const { home, subtreeDirs } = protectedSpawnDirs();
   if (isPathWithin(home, real)) {

@@ -25,7 +25,7 @@ import {
   getNuntiaConfigPath,
   loadNuntiaConfig,
 } from "./config.js";
-import { getNuntiaHome } from "./paths.js";
+import { assertLocalPath, getNuntiaHome, isRemoteOrDevicePath } from "./paths.js";
 import { appendAuditLine } from "./audit.js";
 
 /** 会放宽 Claude 会话权限的模式，spawn 时要记审计日志。 */
@@ -168,7 +168,10 @@ export class NuntiaRelay {
     // 否则会按 peer_id 自动注册出幽灵 peer，或按前缀把别人认成自己。
     if (trimmed.includes("/")) {
       const addressedPeer = this.store.resolveAddressExact(trimmed);
-      if (addressedPeer) return addressedPeer;
+      if (addressedPeer) {
+        assertNotLegacyT3(addressedPeer.agent_kind);
+        return addressedPeer;
+      }
       throw new Error(
         `Sender "${trimmed}" is an address, not a session ID, and no registered peer has exactly that address. Pass your own conversation/session ID or peer_id.`,
       );
@@ -1217,6 +1220,7 @@ export class NuntiaRelay {
       // priority: explicit workspace_path > cached codex project > cached project from any agent > caller workspace
       const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
       if (explicitWs) {
+        assertLocalPath(explicitWs, "workspace_path");
         const resolvedWs = path.resolve(explicitWs);
         if (!fs.existsSync(resolvedWs)) {
           throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
@@ -1231,7 +1235,7 @@ export class NuntiaRelay {
         });
       } else if (!proj) {
         // Also check if `requestedProject` is itself an existing local path
-        if (input.project && fs.existsSync(input.project.trim())) {
+        if (input.project && (assertLocalPath(input.project.trim(), "project"), fs.existsSync(input.project.trim()))) {
           const resolvedWs = path.resolve(input.project.trim());
           this.assertSpawnWorkspace(resolvedWs);
           proj = this.store.upsertProject({
@@ -1251,7 +1255,7 @@ export class NuntiaRelay {
               (requestedProject.toLowerCase() === fromPeer.project_name.toLowerCase()
                 ? fromPeer.workspace_path || fromPeer.cwd
                 : null);
-            if (fallbackWs && fs.existsSync(fallbackWs)) {
+            if (fallbackWs && !isRemoteOrDevicePath(fallbackWs) && fs.existsSync(fallbackWs)) {
               // 回退目录可能来自 peer 自报的 workspace_path，同样要检查
               this.assertSpawnWorkspace(path.resolve(fallbackWs));
               proj = this.store.upsertProject({
@@ -1269,6 +1273,7 @@ export class NuntiaRelay {
     if (agentKind === "claude") {
       const explicitWs = cleanWindowsExtendedPath(input.workspace_path ?? null);
       if (explicitWs) {
+        assertLocalPath(explicitWs, "workspace_path");
         const resolvedWs = path.resolve(explicitWs);
         if (!fs.existsSync(resolvedWs)) {
           throw new Error(`Target workspace_path does not exist: "${resolvedWs}"`);
@@ -1282,7 +1287,7 @@ export class NuntiaRelay {
           workspace_path: resolvedWs,
         });
       } else if (!proj) {
-        if (input.project && fs.existsSync(input.project.trim())) {
+        if (input.project && (assertLocalPath(input.project.trim(), "project"), fs.existsSync(input.project.trim()))) {
           const resolvedWs = path.resolve(input.project.trim());
           this.assertSpawnWorkspace(resolvedWs);
           proj = this.store.upsertProject({
@@ -1303,7 +1308,7 @@ export class NuntiaRelay {
               (requestedProject.toLowerCase() === fromPeer.project_name.toLowerCase()
                 ? fromPeer.workspace_path || fromPeer.cwd
                 : null);
-            if (fallbackWs && fs.existsSync(fallbackWs)) {
+            if (fallbackWs && !isRemoteOrDevicePath(fallbackWs) && fs.existsSync(fallbackWs)) {
               // 回退目录可能来自 peer 自报的 workspace_path，同样要检查
               this.assertSpawnWorkspace(path.resolve(fallbackWs));
               proj = this.store.upsertProject({

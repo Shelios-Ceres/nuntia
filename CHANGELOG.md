@@ -51,6 +51,20 @@
 - **找不到的外部程序不再退回裸命令名**：codex、claude、agentapi 只从 PATH 里的绝对路径目录解析，找不到就判为不可用；子进程一律显式设置工作目录。以前靠当前目录或相对 PATH 项找到的程序，现在会被判为不可用。
 - **信封格式**：正文的分隔行带上每条消息随机生成的 nonce（`--- VERBATIM BODY BEGIN [nonce] ---`），信封头里的字段去掉换行和控制字符。正文本身不变。
 
+#### 访问控制和安全加固（发布前审查）
+
+- **叫醒已退出的会话默认关。** 给没在运行的 Claude 会话或 Codex 线程发 `wake` 消息，以前会用 `claude -p --resume` / `codex exec resume` 无人值守地恢复它；现在除非 `~/.nuntia/config.json` 里 `delivery.allow_headless_resume` 为 `true`，否则只入队，等那个会话下次启动或回合结束时由 hook 取走。打开开关后，每次恢复前往 `spawn-audit.log` 追加一行 `"event": "headless_resume"`，写不进去就不恢复。
+
+  ```json
+  { "delivery": { "allow_headless_resume": true } }
+  ```
+
+- **消息类工具要认人。** `nuntia_get_message`、`nuntia_get_thread`、`nuntia_ack` 必须传 `session_id`；只有消息的发件人或收件人能读，只有收件人能 ack，`nuntia_reply` 只接受原收件人。`nuntia_get_thread` 只返回调用方收发过的那些消息。越权请求和消息不存在报同样的错。本机的 `nuntia get`、`thread`、`ack` 命令不受影响。
+- **不再外泄其他会话的输入。** `nuntia_list_peers`、`whoami`、`register`、`get_message` 等 MCP 工具返回的 peer 不再带 `last_user_input`；`topic` 只在会话用 `nuntia_register` 显式设置时才返回，从用户第一条消息推出来的不返回。地址有歧义时，报错里的候选列表同样只显示显式设置的 topic。`nuntia_list_peers` 的 `query` 不再搜索其他会话的输入。本机的 `nuntia peers` 命令照旧显示全部。
+- **spawn 始终拒绝的目录。** 不管已知项目和 `spawn.workspace_roots` 怎么写，家目录本身及其上级、盘符根目录，以及 `NUNTIA_HOME`、Claude 配置目录、`CODEX_HOME`、`~/.gemini`、`T3CODE_HOME` 和它们的子目录、上级目录，一律不能作为 spawn 的工作目录。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，并且在访问文件系统之前就拒绝。
+- **项目名不能被改指向。** 已登记项目的 `workspace_path` 只在原目录已经不存在时才会被新的登记更新。
+- **hook 跳过开关改名。** 让 Nuntia hook 在某个进程里什么都不做的环境变量，统一改为 `NUNTIA_SKIP_HOOKS=1`。旧的两个变量名已删除，不再生效。
+
 #### 安装（发布前准备）
 
 - **`NUNTIA_CLAUDE_REWAKE` 的含义反过来了**：以前设 `=1` 才装 asyncRewake，现在默认就装，设 `=0` 才不装。升级后 Claude 会多一个最长 260 秒的异步 `Stop` hook。
@@ -74,17 +88,22 @@
 - `nuntia install <claude|codex|antigravity|all>` 和 `nuntia uninstall <...>`：只装了 npm 包也能装、能卸，不用 build。和仓库里的 `npm run install:*` 调用的是同一份脚本。
 - `package.json` 加了 `files` 字段和 `prepack`，npm 包里带 `dist/`、插件模板和安装/卸载脚本。
 - 三平台 CI（Windows、macOS、Ubuntu）。
+- `npm run uninstall:all`：在源码仓库里一次卸掉三个宿主的集成。
+- `NUNTIA_SKIP_HOOKS=1`：公开的运行时开关，设在某个 Claude Code 或 Codex 进程的环境里，Nuntia 的 hook 在这个进程里就什么都不做（见上面“访问控制和安全加固”）。
 
 ### 修复
 
 - 前缀匹配和 `listPeers` 的 `project`、`query`、`workspace_contains` 过滤里，`%`、`_` 和反斜杠按字面匹配，不再当作通配符。
 - 会话同步时，标题不再被误当作地址解析。
 - 地址被当成 `session_id` 传入时，不再注册出多余的 peer。
+- 投递改成原子认领：多个进程同时 flush 时，同一条消息只推一次；推送抛异常时，消息回到队列，不再卡在 delivering。
+- 发给遗留 t3code peer 的 `wake` 消息不再在每次 flush 时被反复选中、刷屏 delivery_log。
+- Windows `.bat` 兜底通知去掉 `;`，subject 或短正文里没法再伪造 `from=` 之类的字段。
 
 ### 已知问题
 
 - **调用方身份靠自报。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 可以冒用别人的身份发消息、读别人的收件箱、改别人的登记。计划在以后的版本里把身份绑定到运行环境。
-- 安全模型的其他限制（叫醒已退出的会话会无人值守地运行、消息类工具不做访问控制、`nuntia_list_peers` 会显示其他会话的输入、spawn 的已知项目包含子目录等），见 README 的 Security model 一节。
+- 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；本机 CLI 命令不校验调用方。
 - 叫醒只在 Claude 会话回合结束后 4 分钟内有效，超出这个窗口的消息要等会话下一次回合结束才送到。
 - 没有删除 peer 或清理过期 peer 的命令，旧身份会越积越多。
 - 只在 Windows 上实测过，macOS 和 Linux 未经真机验证。

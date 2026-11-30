@@ -984,6 +984,18 @@ process.exit(1);
         () => relay.resolveSenderPeer(legacy.peer_id, "antigravity"),
         /T3 Code support has been removed/,
       );
+      // 地址写法也不能冒充（新旧格式、t3 简写）
+      for (const addr of ["t3code:Vista/Tips", "t3:Vista/Tips", "Vista/Tips"]) {
+        assert.throws(() => relay.resolveSenderPeer(addr, "antigravity"), /T3 Code support has been removed/, addr);
+        await assert.rejects(
+          relay.send({ from_peer_id: addr, to: sender.peer_id, body: "forged" }),
+          /T3 Code support has been removed/,
+          addr,
+        );
+      }
+
+      // 发给 t3code 的 wake 消息不会在每次 flush 时被重选
+      store.getPendingWakeMessages().forEach((m) => assert.notEqual(m.to_peer_id, legacy.peer_id));
     } finally {
       relay.close();
       env.cleanup();
@@ -1995,6 +2007,7 @@ describe("Claude Code first-class host integration", () => {
           maxWaitMs: 3000,
         },
       );
+      const watcherStarted = Date.now();
       await new Promise((r) => setTimeout(r, 60));
       await handleClaudeHook(
         "session-end",
@@ -2003,6 +2016,8 @@ describe("Claude Code first-class host integration", () => {
       );
       const endedRes = await watcherPromise;
       assert.equal(endedRes.exitCode, 0);
+      // 必须是 session-end 让它提前退出，而不是等到 maxWaitMs（3000ms）超时才退出
+      assert.ok(Date.now() - watcherStarted < 2000, `watcher took ${Date.now() - watcherStarted}ms; expected early exit on session-end`);
 
       store.close();
     } finally {

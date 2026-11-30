@@ -116,9 +116,28 @@ export function resolveCmdExe(env: NodeJS.ProcessEnv = process.env): string {
   return path.win32.join(root, "System32", "cmd.exe");
 }
 
+/**
+ * L3：UNC、网络或设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`、`\\.\...`）。
+ * 对这类路径做 existsSync / realpath / stat，Windows 会向远程主机发起 SMB 连接，可能泄露 NTLM 凭据。
+ * 调用方传来的路径，在碰文件系统之前都要先用它挡掉。`\\?\C:\x` 这种本地扩展路径不算。
+ */
+export function isRemoteOrDevicePath(p: string | null | undefined): boolean {
+  if (!p) return false;
+  const s = p.trim();
+  if (/^[\\/]{2}\?[\\/][A-Za-z]:/.test(s)) return false;
+  return /^[\\/]{2}/.test(s);
+}
+
+/** 不是本地路径就抛错（见 isRemoteOrDevicePath）。必须在任何文件系统访问之前调用。 */
+export function assertLocalPath(p: string, label: string): void {
+  if (isRemoteOrDevicePath(p)) {
+    throw new Error(`${label} "${p}" is a UNC, network or device path; only local paths are allowed.`);
+  }
+}
+
 /** 拉起外部程序时的兜底工作目录：用户主目录，而不是当前进程所在的（可能是别人放过文件的）目录。 */
 export function safeChildCwd(preferred?: string | null): string {
-  if (preferred && path.isAbsolute(preferred)) {
+  if (preferred && path.isAbsolute(preferred) && !isRemoteOrDevicePath(preferred)) {
     try {
       if (fs.statSync(preferred).isDirectory()) return preferred;
     } catch {

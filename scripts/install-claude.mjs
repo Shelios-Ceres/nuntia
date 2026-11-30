@@ -237,7 +237,7 @@ async function main() {
   fs.writeFileSync(claudeJsonPath, newClaudeJsonText, "utf8");
 
   // 5. Idempotently merge Nuntia lifecycle hooks into ~/.claude/settings.json
-  // asyncRewake 空闲叫醒默认装（2026-11-27 用户定）；设 NUNTIA_CLAUDE_REWAKE=0 可以不装
+  // asyncRewake 空闲叫醒默认装；设 NUNTIA_CLAUDE_REWAKE=0 可以不装
   fs.writeFileSync(settingsJsonPath, newSettingsText, "utf8");
 
   // 6. Idempotently upsert Nuntia rules block into ~/.claude/CLAUDE.md
