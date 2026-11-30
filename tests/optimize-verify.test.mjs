@@ -78,7 +78,7 @@ describe("removePeers 细节", () => {
       // c 在预览之后被 hook 刷新成活跃
       store.upsertPeer({ agent_kind: "antigravity", native_id: "rm-c" });
       const res = store.removePeers([b.peer_id, c.peer_id], "gone", { seenBefore: cutoff });
-      assert.deepEqual(res, { removed: 1, failed_messages: 1 });
+      assert.deepEqual(res, { removed: 1, failed_messages: 1, removed_ids: [b.peer_id] });
       assert.equal(store.getPeerById(b.peer_id), null);
       assert.ok(store.getPeerById(c.peer_id), "被刷新的 peer 不删");
       assert.equal(store.getMessageById(m.msg_id).status, "failed");
@@ -112,10 +112,17 @@ describe("peers prune / remove 的参数从严", () => {
       store.upsertPeer({ agent_kind: "antigravity", native_id: "strict-2", project_name: "P", alias: "s2" });
       store.close();
 
-      assert.notEqual(runCli(env, ["peers", "prune", "--older", "30d"]).status, 0);
-      assert.notEqual(runCli(env, ["peers", "prune", "--agent", "bogus"]).status, 0);
-      assert.notEqual(runCli(env, ["peers", "prune", "extra-arg"]).status, 0);
-      assert.notEqual(runCli(env, ["peers", "remove", p.peer_id, "--older-than", "1d"]).status, 0);
+      const fails = (args, re) => {
+        const r = runCli(env, args);
+        assert.notEqual(r.status, 0, args.join(" "));
+        assert.match(r.stderr, re, args.join(" "));
+      };
+      fails(["peers", "prune", "--older", "30d"], /Unknown flag/);
+      fails(["peers", "prune", "--agent", "bogus"], /Unknown agent kind/);
+      fails(["peers", "prune", "extra-arg"], /Unexpected argument/);
+      fails(["peers", "remove", p.peer_id, "--older-than", "1d"], /Unknown flag/);
+      fails(["peers", "remove", p.peer_id, "--yes=false"], /takes no value/);
+      fails(["peers", "prune", "--older-than"], /Missing value/);
 
       // 没有目标：不备份
       const none = runCli(env, ["peers", "prune", "--older-than", "1h", "--yes"]);

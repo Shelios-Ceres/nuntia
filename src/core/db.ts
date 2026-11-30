@@ -998,8 +998,8 @@ export class NuntiaStore {
     peerIds: string[],
     reason = "recipient peer was removed",
     options?: { seenBefore?: string },
-  ): { removed: number; failed_messages: number } {
-    if (peerIds.length === 0) return { removed: 0, failed_messages: 0 };
+  ): { removed: number; failed_messages: number; removed_ids: string[] } {
+    if (peerIds.length === 0) return { removed: 0, failed_messages: 0, removed_ids: [] };
     const failMsgs = this.db.prepare(
       `UPDATE messages SET status = 'failed', claimed_at = NULL, last_error = ?
        WHERE to_peer_id = ? AND status IN ('queued', 'delivering')`,
@@ -1012,6 +1012,7 @@ export class NuntiaStore {
     const stillStale = this.db.prepare(`SELECT 1 FROM peers WHERE peer_id = ? AND last_seen_at < ?`);
     let removed = 0;
     let failed = 0;
+    const removedIds: string[] = [];
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const id of peerIds) {
@@ -1019,14 +1020,16 @@ export class NuntiaStore {
         const ids = (pendingIds.all(id) as Array<{ msg_id: string }>).map((r) => r.msg_id);
         failed += Number(failMsgs.run(reason, id).changes);
         for (const msgId of ids) this.appendDeliveryLog(msgId, "nuntia:peers-remove", "failed", reason);
-        removed += Number(delPeer.run(id).changes);
+        const n = Number(delPeer.run(id).changes);
+        removed += n;
+        if (n > 0) removedIds.push(id);
       }
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
     }
-    return { removed, failed_messages: failed };
+    return { removed, failed_messages: failed, removed_ids: removedIds };
   }
 
   /** 把整个库备份成一个独立文件（VACUUM INTO，WAL 模式下也是一致的快照）。 */

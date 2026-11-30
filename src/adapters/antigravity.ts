@@ -54,6 +54,9 @@ function planExec(
   args: string[],
   extraEnv?: Record<string, string | undefined>,
 ): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  // 命令行参数不能带 NUL（execFile 会直接报错）：标题、通知、信封里的 NUL 一律换成 U+FFFD。
+  // 这只影响推给宿主的这份副本，库里的原文不变，接收方用 nuntia_get_message 拿到的仍是原样。
+  args = args.map((a) => a.replaceAll("\0", "\uFFFD"));
   if (inv.isWindowsBat && inv.direct) {
     return {
       file: inv.direct.command,
@@ -89,8 +92,6 @@ export const MAX_DIRECT_FULL_ENVELOPE_CHARS = 12_000;
 /** 这次调用能不能直接带完整内容：不在 Windows .bat 上，或者 .bat 已经被解析成直接运行 exe、且内容不太长。 */
 function canSendFull(inv: AgentApiInvocation, text: string): boolean {
   if (!inv.isWindowsBat) return true;
-  // 命令行参数不能带 NUL（execFile 会直接报错）：这种内容退回单行通知，接收方再取全文
-  if (text.includes("\0")) return false;
   return !viaCmd(inv) && text.length <= MAX_DIRECT_FULL_ENVELOPE_CHARS;
 }
 

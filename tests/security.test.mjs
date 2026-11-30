@@ -405,6 +405,31 @@ describe("S1/S4 Antigravity：push / spawn / inspectPeer", () => {
     assert.equal(meta?.response?.conversationMetadata?.metadata?.projectId, "p1");
   });
 
+  it("内容含 NUL：标题、单行通知、完整信封里的 NUL 都换成 U+FFFD，推送和 spawn 不再失败", winOnly, async () => {
+    const fake = makeFake("agy", "shim");
+    const adapter = new AntigravityAdapter({ agentApiCmd: fake.shimPath, timeoutMs: 15_000 });
+    const nul = String.fromCharCode(0);
+    for (const body of [`hello${nul}world`, `line1\nline2${nul}x`, "x".repeat(20_000) + nul]) {
+      const res = await adapter.push(
+        makePeer("antigravity", "conv-nul-1"),
+        makeMessage({ subject: `s${nul}t`, body_verbatim: body }),
+        null,
+      );
+      assert.equal(res.ok, true, res.error);
+      const args = fake.calls().at(-1).args;
+      assert.equal(args.some((a) => a.includes(nul)), false);
+    }
+    const sp = await adapter.spawn({
+      native_project_id: "11111111-2222-4333-8444-555555555555",
+      title: `t${nul}x`,
+      message: makeMessage({ subject: `s${nul}`, body_verbatim: `task${nul}` }),
+      fromPeer: null,
+      project_name: "proj",
+    });
+    assert.equal(sp.ok, true, sp.error);
+    assert.equal(fake.calls().at(-1).args.some((a) => a.includes(nul)), false);
+  });
+
   it("外壳解析不了、退回 cmd.exe：严格校验，%、元字符一律拒绝；合法 id 照常通过", winOnly, async () => {
     const fake = makeFake("agy", "cmd");
     const adapter = new AntigravityAdapter({ agentApiCmd: fake.shimPath, timeoutMs: 15_000 });

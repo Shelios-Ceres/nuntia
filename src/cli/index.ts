@@ -420,6 +420,10 @@ async function main(): Promise<void> {
       // 会删数据的命令，参数从严：不认识的参数直接报错，免得拼错的 --older 被静默忽略、按默认值多删。
       // --yes 不带值：`--yes <id>` 会被通用解析当成 yes=<id>，这里把 id 还回位置参数。
       const extraArgs = positionals.slice(1);
+      // `--yes=<值>` 这种写法一律报错（--yes 不带值），免得 `--yes=false` 被当成同意
+      if (process.argv.some((t) => t.startsWith("--yes="))) {
+        throw new Error("--yes 不带值，直接写 --yes（--yes takes no value）");
+      }
       if (typeof flags.yes === "string") {
         extraArgs.push(flags.yes);
         flags.yes = true;
@@ -501,7 +505,22 @@ async function main(): Promise<void> {
         // prune：删除时再核对一次时间，期间被 hook 刷新成活跃的 peer 不删
         cutoff ? { seenBefore: cutoff } : undefined,
       );
-      console.log(JSON.stringify({ mode: "applied", backup, ...result, peers: listing }, null, 2));
+      // 只列真正删掉的；预览之后被刷新成活跃、删除时被跳过的另列出来
+      const removedSet = new Set(result.removed_ids);
+      console.log(
+        JSON.stringify(
+          {
+            mode: "applied",
+            backup,
+            removed: result.removed,
+            failed_messages: result.failed_messages,
+            peers: listing.filter((x) => removedSet.has(x.peer_id)),
+            skipped: listing.filter((x) => !removedSet.has(x.peer_id)),
+          },
+          null,
+          2,
+        ),
+      );
       return;
     }
 
