@@ -10,6 +10,7 @@ import {
   AGENT_KINDS,
   CLAUDE_PERMISSION_MODES,
   HEADLESS_DEFERRED_PREFIX,
+  LEGACY_HEADLESS_DEFERRED_PREFIX,
   isAgentKind,
   isClaudePermissionMode,
   isReasoningEffort,
@@ -759,6 +760,15 @@ export class NuntiaStore {
     const peerId = canonicalPeerId(input.agent_kind, input.native_id);
     const existing = this.getPeerById(peerId);
     const now = nowIso();
+    const reportedSeen =
+      input.last_seen_at && !Number.isNaN(Date.parse(input.last_seen_at))
+        ? new Date(input.last_seen_at).toISOString()
+        : null;
+    const seenAt = !reportedSeen
+      ? now
+      : existing && existing.last_seen_at > reportedSeen
+        ? existing.last_seen_at
+        : reportedSeen;
 
     const workspacePath =
       input.workspace_path !== undefined
@@ -909,7 +919,7 @@ export class NuntiaStore {
           model,
           lastUserInput,
           status,
-          now,
+          seenAt,
           JSON.stringify(mergedMeta),
           peerId,
         );
@@ -941,7 +951,7 @@ export class NuntiaStore {
           lastUserInput,
           status,
           now,
-          now,
+          seenAt,
           JSON.stringify(mergedMeta),
         );
     }
@@ -1377,9 +1387,9 @@ export class NuntiaStore {
     ];
     const params: (string | number)[] = [];
     if (options?.excludeHeadlessDeferred) {
-      // 因 allow_headless_resume 关闭而推迟的消息：等 hook 取走，不再推送
-      clauses.push(`(m.last_error IS NULL OR m.last_error NOT LIKE ?)`);
-      params.push(`${HEADLESS_DEFERRED_PREFIX}%`);
+      // 没有恢复已退出会话而推迟的消息：等 hook 取走，不再推送（新旧两种前缀都认）
+      clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);
+      params.push(`${HEADLESS_DEFERRED_PREFIX}%`, `${LEGACY_HEADLESS_DEFERRED_PREFIX}%`);
     }
     if (agentKind) {
       clauses.push(`p.agent_kind = ?`);

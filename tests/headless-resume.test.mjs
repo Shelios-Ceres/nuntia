@@ -146,6 +146,13 @@ process.exit(0);
       assert.equal(t.calls().length, 0);
       assert.equal(t.store.getDeliveryLogs(r1.message.msg_id).length, before);
       assert.equal(t.store.getMessageById(r1.message.msg_id).status, "queued");
+      assert.match(t.store.getMessageById(r1.message.msg_id).last_error, /^headless-resume-deferred: /);
+      // 旧版本写进库里的前缀同样被排除，不会被 flush 重新选中
+      t.store.db
+        .prepare(`UPDATE messages SET last_error = ? WHERE msg_id = ?`)
+        .run("headless-resume-off: 旧版本写的", r1.message.msg_id);
+      const pending = t.store.getPendingWakeMessages("claude", 20, { excludeHeadlessDeferred: true });
+      assert.equal(pending.some((m) => m.msg_id === r1.message.msg_id), false);
 
       // hook 之后能取走（队列里仍是 wake 消息，状态 queued）
       const inbox = t.store.getInbox(t.peer.peer_id, { statuses: ["queued"], delivery_modes: ["wake", "interrupt"] });

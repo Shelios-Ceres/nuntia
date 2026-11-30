@@ -204,3 +204,28 @@ describe("安全复审（2026-11-30）的补充修复", () => {
     },
   );
 });
+
+describe("Claude/agy 优化 A3：遗留 t3code 项目不再列为可 spawn", () => {
+  it("CLI projects 默认不列 t3code 项目，显式 --agent t3code 时仍能查到", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const env = createTempEnv();
+    const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
+    store.upsertProject({ project_name: "Alpha", agent_kind: "claude", native_project_id: "a", workspace_path: null });
+    store.upsertProject({ project_name: "Legacy", agent_kind: "t3code", native_project_id: "t", workspace_path: null });
+    store.close();
+    const run = (args) => {
+      const r = spawnSync(process.execPath, [path.resolve("dist/cli.mjs"), "projects", ...args], {
+        env: { ...process.env, NUNTIA_HOME: env.dir, NUNTIA_DB_PATH: env.dbPath },
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout).projects.map((p) => p.agent_kind);
+    };
+    try {
+      assert.deepEqual(run([]), ["claude"]);
+      assert.deepEqual(run(["--agent", "t3code"]), ["t3code"]);
+    } finally {
+      env.cleanup();
+    }
+  });
+});

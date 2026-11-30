@@ -1686,6 +1686,9 @@ describe("Claude Code first-class host integration", () => {
         const livePeer = synced1.find((p) => p.native_id === uuidLive);
         assert.equal(livePeer?.status, "active");
         assert.equal(livePeer?.qualified_alias, "claude:SampleProj/DesktopTab");
+        // 同步不把会话刷成“刚刚活动”：last_seen_at 取会话文件自己的更新时间
+        const exitedPeer = synced1.find((p) => p.native_id === uuidExited);
+        assert.equal(exitedPeer?.last_seen_at, exitedItem.updated_at_iso);
 
         relay.registerPeer({
           agent_kind: "claude",
@@ -1699,6 +1702,11 @@ describe("Claude Code first-class host integration", () => {
         });
         const liveAfter = synced2.find((p) => p.native_id === uuidLive);
         assert.equal(liveAfter?.alias, "claude-lead");
+        // registerPeer（相当于 hook 登记）记的是“现在”；之后再同步也不会把它改回更早的文件时间
+        const registeredSeen = store.getPeerById(`claude:${uuidLive}`).last_seen_at;
+        assert.ok(liveAfter.last_seen_at >= registeredSeen);
+        store.upsertPeer({ agent_kind: "claude", native_id: uuidLive, last_seen_at: "2020-01-01T00:00:00.000Z" });
+        assert.equal(store.getPeerById(`claude:${uuidLive}`).last_seen_at, liveAfter.last_seen_at);
       } finally {
         relay.close();
       }

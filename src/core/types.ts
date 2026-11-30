@@ -121,6 +121,12 @@ export interface UpsertPeerInput {
    * 自动同步会话时拿界面标题当初始别名，用这个，避免 "Claude: fix a/b" 之类的标题被当成地址。
    */
   alias_literal?: boolean;
+  /**
+   * 这个会话真实的最后活动时间（ISO）。不给就记成“现在”。
+   * 自动同步会话时传会话文件自己的更新时间：同步不等于会话在活动，不能把所有会话都刷成“刚刚活动”。
+   * 只会往后推，不会把已有的更晚时间改回去。
+   */
+  last_seen_at?: string;
 }
 
 export interface Thread {
@@ -313,8 +319,13 @@ export interface PushResult {
   deferred?: boolean;
 }
 
-/** 因 allow_headless_resume 关闭而推迟的消息，last_error 的固定前缀（flush 时据此跳过，不反复推送）。 */
-export const HEADLESS_DEFERRED_PREFIX = "headless-resume-off: ";
+/**
+ * 没有恢复已退出会话而推迟的消息（开关关闭、工作目录不可用、审计写不进去等），last_error 的固定前缀。
+ * flush 时据此跳过，不反复推送。
+ */
+export const HEADLESS_DEFERRED_PREFIX = "headless-resume-deferred: ";
+/** 旧版本写进库里的前缀（只在开关关闭时用过）。过滤时一并认。 */
+export const LEGACY_HEADLESS_DEFERRED_PREFIX = "headless-resume-off: ";
 export const HEADLESS_DEFERRED_REASON =
   "已入队，未恢复运行（allow_headless_resume 关闭）：消息保持 queued，等对方下次会话启动或回合结束时由 hook 取走。";
 

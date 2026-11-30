@@ -909,6 +909,8 @@ export class NuntiaRelay {
         cwd: cwd ?? existing?.cwd ?? null,
         model: session.model ?? existing?.model ?? null,
         status: resolvedStatus,
+        // 同步只是“发现了这个会话”，不代表它刚活动过：用会话文件自己的更新时间
+        last_seen_at: session.updated_at_iso,
         metadata: {
           claudeName: session.name,
           claudeEntrypoint: session.entrypoint,

@@ -451,9 +451,11 @@ async function main(): Promise<void> {
         relay.syncCodexPeers({ limit: 40, maxAgeHours: 336 });
         relay.syncClaudePeers({ limit: 40, maxAgeHours: 336 });
       }
-      const projects = relay.store.listProjects(
-        typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined,
-      );
+      const agentFilter = typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined;
+      // 遗留的 t3code 项目默认不列；显式 --agent t3code 时仍能查到
+      const projects = relay.store
+        .listProjects(agentFilter)
+        .filter((pr) => agentFilter === "t3code" || pr.agent_kind !== "t3code");
       console.log(JSON.stringify({ count: projects.length, projects }, null, 2));
       return;
     }

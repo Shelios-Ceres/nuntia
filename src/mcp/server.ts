@@ -328,7 +328,10 @@ async function main() {
           limit,
           public_fields_only: true,
         });
-        const projects = relay.store.listProjects(agent_kind as AgentKind | undefined);
+        // 遗留的 t3code 项目 spawn 不了，不列进 spawnable_projects
+        const projects = relay.store
+          .listProjects(agent_kind as AgentKind | undefined)
+          .filter((pr) => pr.agent_kind !== "t3code");
         return textResult({
           count: peers.length,
           peers: peers.map((p) => ({
