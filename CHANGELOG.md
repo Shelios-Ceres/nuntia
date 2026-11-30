@@ -100,7 +100,7 @@
 - `package.json` 加了 `files` 字段和 `prepack`，npm 包里带 `dist/`、插件模板和安装/卸载脚本。
 - 三平台 CI（Windows、macOS、Ubuntu）。
 - `npm run uninstall:all`：在源码仓库里一次卸掉三个宿主的集成。
-- `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` 和 `nuntia peers remove <peer_id|@地址> [...] [--yes]`：清理旧的会话登记。默认只预览；加 `--yes` 时先把数据库备份到 `~/.nuntia/backups/` 再删，发给这些会话、还没投出去的消息标成 `failed`，历史消息、线程和项目登记都保留。`prune` 只按最后活动时间判断。
+- `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` 和 `nuntia peers remove <peer_id|@地址> [...] [--yes]`：清理旧的会话登记。默认只预览；加 `--yes` 时先把数据库备份到 `<NUNTIA_HOME>/backups/`（默认 `~/.nuntia/backups/`）再删，发给这些会话、还没投出去的消息标成 `failed`，历史消息、线程和项目登记都保留。`prune` 只按最后活动时间判断。
 - `NUNTIA_SKIP_HOOKS=1`：公开的运行时开关，设在某个 Claude Code 或 Codex 进程的环境里，Nuntia 的 hook 在这个进程里就什么都不做（见上面“访问控制和安全加固”）。
 
 ### 修复
@@ -119,5 +119,5 @@
 - **调用方身份靠自报。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 可以冒用别人的身份发消息、读别人的收件箱、改别人的登记。计划在以后的版本里把身份绑定到运行环境。
 - 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；项目名按 agent 种类分开，可以被别的 agent 抢先登记；Antigravity 的投递不看 `allow_headless_resume`；本机 CLI 命令不校验调用方。
 - 叫醒只在 Claude 会话回合结束后 4 分钟内有效，超出这个窗口的消息要等会话下一次回合结束才送到。
-- 没有删除 peer 或清理过期 peer 的命令，旧身份会越积越多。
+- 过期 peer 不会自动清理，要手动运行 `nuntia peers prune` / `remove`；删掉的 Claude 或 Codex 会话，会话文件还在同步窗口（7 天）内时，下次同步会被重新登记。
 - 只在 Windows 上实测过，macOS 和 Linux 未经真机验证。

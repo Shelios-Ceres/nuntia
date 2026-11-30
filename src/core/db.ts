@@ -994,7 +994,11 @@ export class NuntiaStore {
    * 删除 peer。发给它、还没投出去的消息改成 failed（注明收件人已移除），历史消息、线程、项目登记都保留。
    * 在一个事务里做完。返回删掉的 peer 数和改成 failed 的消息数。
    */
-  removePeers(peerIds: string[], reason = "recipient peer was removed"): { removed: number; failed_messages: number } {
+  removePeers(
+    peerIds: string[],
+    reason = "recipient peer was removed",
+    options?: { seenBefore?: string },
+  ): { removed: number; failed_messages: number } {
     if (peerIds.length === 0) return { removed: 0, failed_messages: 0 };
     const failMsgs = this.db.prepare(
       `UPDATE messages SET status = 'failed', claimed_at = NULL, last_error = ?
@@ -1004,11 +1008,14 @@ export class NuntiaStore {
       `SELECT msg_id FROM messages WHERE to_peer_id = ? AND status IN ('queued', 'delivering')`,
     );
     const delPeer = this.db.prepare(`DELETE FROM peers WHERE peer_id = ?`);
+    // seenBefore：只删 last_seen_at 仍早于它的（预览之后被刷新成活跃的不删）
+    const stillStale = this.db.prepare(`SELECT 1 FROM peers WHERE peer_id = ? AND last_seen_at < ?`);
     let removed = 0;
     let failed = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const id of peerIds) {
+        if (options?.seenBefore && !stillStale.get(id, options.seenBefore)) continue;
         const ids = (pendingIds.all(id) as Array<{ msg_id: string }>).map((r) => r.msg_id);
         failed += Number(failMsgs.run(reason, id).changes);
         for (const msgId of ids) this.appendDeliveryLog(msgId, "nuntia:peers-remove", "failed", reason);

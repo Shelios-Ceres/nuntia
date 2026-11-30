@@ -9,6 +9,7 @@ import {
   getNuntiaBlobsDir,
   getNuntiaDbPath,
   getNuntiaHome,
+  isAgentKind,
   NuntiaRelay,
   type Peer,
   readLiveClaudeSessions,
@@ -416,6 +417,29 @@ async function main(): Promise<void> {
 
     if (command === "peers" && (positionals[0] === "prune" || positionals[0] === "remove")) {
       const sub = positionals[0];
+      // 会删数据的命令，参数从严：不认识的参数直接报错，免得拼错的 --older 被静默忽略、按默认值多删。
+      // --yes 不带值：`--yes <id>` 会被通用解析当成 yes=<id>，这里把 id 还回位置参数。
+      const extraArgs = positionals.slice(1);
+      if (typeof flags.yes === "string") {
+        extraArgs.push(flags.yes);
+        flags.yes = true;
+      }
+      const allowedFlags = sub === "prune" ? ["older-than", "agent", "yes"] : ["yes"];
+      const unknownFlags = Object.keys(flags).filter((k) => !allowedFlags.includes(k));
+      if (unknownFlags.length > 0) {
+        throw new Error(
+          `peers ${sub} 不认识这些参数：${unknownFlags.map((k) => `--${k}`).join(", ")}（Unknown flag(s) for peers ${sub}; allowed: ${allowedFlags.map((k) => `--${k}`).join(", ")}）`,
+        );
+      }
+      for (const k of ["older-than", "agent"]) {
+        if (flags[k] === true) throw new Error(`缺少值: --${k} 后面必须跟一个值（Missing value for --${k}）`);
+      }
+      if (typeof flags.agent === "string" && !isAgentKind(flags.agent)) {
+        throw new Error(`--agent 不认识 "${flags.agent}"（Unknown agent kind）`);
+      }
+      if (sub === "prune" && extraArgs.length > 0) {
+        throw new Error(`peers prune 不接受位置参数：${extraArgs.join(" ")}（Unexpected argument(s)）`);
+      }
       const apply = flags.yes === true;
       let targets: Array<{ peer: Peer; pending: number }>;
       let cutoff: string | null = null;
@@ -431,7 +455,7 @@ async function main(): Promise<void> {
           agentKind: typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined,
         });
       } else {
-        const ids = positionals.slice(1);
+        const ids = extraArgs;
         if (ids.length === 0) throw new Error("Usage: nuntia peers remove <peer_id|@address> [...] [--yes]");
         targets = ids.map((raw) => {
           const q = raw.trim().replace(/^@+/, "");
@@ -464,12 +488,18 @@ async function main(): Promise<void> {
         );
         return;
       }
+      if (listing.length === 0) {
+        console.log(JSON.stringify({ mode: "applied", removed: 0, failed_messages: 0, note: "没有要删的 peer，没有备份也没有改动。" }, null, 2));
+        return;
+      }
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const backup = path.join(getNuntiaHome(), "backups", `nuntia-before-peers-${sub}-${stamp}.db`);
       relay.store.backupTo(backup);
       const result = relay.store.removePeers(
         listing.map((x) => x.peer_id),
         `recipient peer was removed by \`nuntia peers ${sub}\``,
+        // prune：删除时再核对一次时间，期间被 hook 刷新成活跃的 peer 不删
+        cutoff ? { seenBefore: cutoff } : undefined,
       );
       console.log(JSON.stringify({ mode: "applied", backup, ...result, peers: listing }, null, 2));
       return;

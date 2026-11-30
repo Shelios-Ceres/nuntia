@@ -563,6 +563,15 @@ export class NuntiaRelay {
         ? original.subject
         : `Re: ${original.subject}`);
 
+    // 先把会让发送失败的情况挡掉（大小超限、原发件人已被删除），再改原消息状态，
+    // 免得原消息被标成 replied，回复却根本没写进去。
+    assertPayloadSize(input.body, input.attachments);
+    if (!this.store.getPeerById(original.from_peer_id)) {
+      throw new Error(
+        `Cannot reply to "${input.msg_id}": its sender "${original.from_peer_id}" is no longer registered (it may have been removed with \`nuntia peers remove/prune\`).`,
+      );
+    }
+
     // Mark original as replied (+ acked) before dispatching reply
     this.store.markMessageReplied(original.msg_id);
 

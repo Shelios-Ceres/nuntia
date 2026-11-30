@@ -188,7 +188,7 @@ You need two sessions that were **started after** you installed and restarted th
 
    The message's `status` is `queued` (stored, not yet handed to B), `delivered` (handed to B) or `acked` (B acknowledged it). Without `--all`, the command lists only unread messages.
 
-You can also try the database without any agent. The commands below register two made-up sessions, then queue a message from one to the other (it is stored, and no session is woken). There is no command to delete peers, so first point `NUNTIA_HOME` at a throwaway directory. Nuntia creates it, and your real `~/.nuntia` is untouched. In the same terminal, bash:
+You can also try the database without any agent. The commands below register two made-up sessions, then queue a message from one to the other (it is stored, and no session is woken). To keep these made-up sessions out of your real database, first point `NUNTIA_HOME` at a throwaway directory (you could remove them afterwards with `nuntia peers remove`, but a throwaway directory is simpler). Nuntia creates it, and your real `~/.nuntia` is untouched. In the same terminal, bash:
 
 ```bash
 export NUNTIA_HOME=~/nuntia-try
@@ -356,7 +356,7 @@ Things these controls do **not** cover:
   **Do not treat a Nuntia message as a trusted source of authorization**, and do not let an agent act on one with more privileges than you would give the content of any other untrusted input. Binding identity to the runtime environment is planned.
 - **Claude wake-up has a time limit.** An idle Claude session can be woken for about 4 minutes after its turn ends. A message that arrives later is delivered at the next turn end, the next prompt you submit, or the next session start.
 - **Only tested on Windows.** macOS and Linux have not been verified on real machines. CI runs the tests on Windows, macOS and Ubuntu.
-- **No way to delete stale peers.** There is no command to remove or clean up old peers, so old identities accumulate.
+- **Stale peers are not cleaned up automatically.** Old identities accumulate until you run `nuntia peers prune` or `nuntia peers remove`. A removed Claude or Codex session whose session file is still within the sync window (7 days) is registered again the next time sessions are synced, with an automatic alias.
 
 ## Which host files Nuntia reads
 
@@ -388,7 +388,7 @@ Run `nuntia help` for the full list with all options. Summary:
 | `nuntia install <host>` / `nuntia uninstall <host>` | Install or remove a host integration. `<host>`: `claude`, `codex`, `antigravity`, `all`. |
 | `nuntia doctor` | Print the install and environment status as JSON. |
 | `nuntia peers`, `nuntia projects [--sync]` | List known sessions and projects. Legacy t3code projects are hidden unless you pass `--agent t3code`. |
-| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | Remove sessions not seen for the given time (`<n>d` or `<n>h`, at least 1h). Without `--yes` it only prints what would be removed. With `--yes` it first backs up the database to `~/.nuntia/backups/`, then removes the sessions; messages still waiting for them are marked `failed`, history is kept. |
+| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | Remove sessions not seen for the given time (`<n>d` or `<n>h`, at least 1h). Without `--yes` it only prints what would be removed. With `--yes` it first backs up the database to `<NUNTIA_HOME>/backups/` (default `~/.nuntia/backups/`), then removes the sessions; messages still waiting for them are marked `failed`, history is kept. |
 | `nuntia peers remove <peer_id\|@address> [...] [--yes]` | Remove specific sessions (exact peer_id or exact address only). Same preview, backup and message handling as `prune`. |
 | `nuntia register` | Register a session or set its alias. |
 | `nuntia send`, `nuntia broadcast`, `nuntia reply` | Send a message, send to several sessions, reply to a message. |

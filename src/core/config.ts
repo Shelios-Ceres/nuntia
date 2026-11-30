@@ -135,7 +135,11 @@ function protectedSpawnDirs(): {
   /** 默认位置 + 环境变量指定的位置（不同时才多一项）。 */
   const both = (v: string | undefined, fallback: string): string[] => {
     const fromEnv = v?.trim() ? path.resolve(v.trim()) : null;
-    return fromEnv && fromEnv.toLowerCase() !== fallback.toLowerCase() ? [fallback, fromEnv] : [fallback];
+    if (!fromEnv) return [fallback];
+    // 只在不区分大小写的系统上忽略大小写；Linux 上 ~/.Claude 和 ~/.claude 是两个目录，都要保护
+    const caseInsensitive = process.platform === "win32" || process.platform === "darwin";
+    const same = caseInsensitive ? fromEnv.toLowerCase() === fallback.toLowerCase() : fromEnv === fallback;
+    return same ? [fallback] : [fallback, fromEnv];
   };
   const tag = (dirs: string[], label: string) => dirs.map((dir) => ({ dir, label }));
   const appDataDirs = both(env.APPDATA, path.join(home, "AppData", "Roaming"));

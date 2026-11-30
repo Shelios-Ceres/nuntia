@@ -188,7 +188,7 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 
    消息的 `status` 是 `queued`（已存下，还没交给 B）、`delivered`（已交给 B）或 `acked`（B 已确认）。不加 `--all` 时，只列出未读消息。
 
-也可以不借助任何 agent，直接试数据库。下面的命令登记两个虚构的会话，再从一个往另一个排一条消息（只是存下来，不会叫醒任何会话）。没有删除 peer 的命令，所以先把 `NUNTIA_HOME` 指到一个用完即弃的目录。Nuntia 会自己创建它，你真实的 `~/.nuntia` 不受影响。在同一个终端里，bash：
+也可以不借助任何 agent，直接试数据库。下面的命令登记两个虚构的会话，再从一个往另一个排一条消息（只是存下来，不会叫醒任何会话）。为了不让这些虚构的会话进你真实的数据库，先把 `NUNTIA_HOME` 指到一个用完即弃的目录（事后用 `nuntia peers remove` 删也行，但用临时目录更省事）。Nuntia 会自己创建它，你真实的 `~/.nuntia` 不受影响。在同一个终端里，bash：
 
 ```bash
 export NUNTIA_HOME=~/nuntia-try
@@ -356,7 +356,7 @@ nuntia aliases agent-scoped off
   **不要把 Nuntia 消息当成可信的授权来源**，也不要让 agent 按一条 Nuntia 消息的内容，去做超出你对其他不可信输入所愿意放行的操作。计划在以后的版本里把身份绑定到运行环境。
 - **Claude 的叫醒有时间限制。** 空闲的 Claude 会话，在回合结束后约 4 分钟内可以被叫醒。更晚到的消息，要等到下一次回合结束、下一次你提交提问，或者下一次会话启动时才送到。
 - **只在 Windows 上实测过。** macOS 和 Linux 没在真机上验证。CI 在 Windows、macOS、Ubuntu 三个平台上跑测试。
-- **没有清理过期 peer 的办法。** 没有删除或清理旧 peer 的命令，旧身份会越积越多。
+- **过期 peer 不会自动清理。** 旧身份会越积越多，要手动运行 `nuntia peers prune` 或 `nuntia peers remove`。删掉的 Claude 或 Codex 会话，如果会话文件还在同步窗口（7 天）内，下次同步会被重新登记，拿到自动别名。
 
 ## Nuntia 会读取哪些宿主文件
 
@@ -388,7 +388,7 @@ Codex 的两个文件名（包括数字 `5` 和 `1`）是写死在 Nuntia 里的
 | `nuntia install <host>` / `nuntia uninstall <host>` | 安装或移除某个宿主的集成。`<host>`：`claude`、`codex`、`antigravity`、`all`。 |
 | `nuntia doctor` | 以 JSON 输出安装和环境状态。 |
 | `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。遗留的 t3code 项目默认不列，传 `--agent t3code` 才显示。 |
-| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `~/.nuntia/backups/` 再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
+| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `<NUNTIA_HOME>/backups/`（默认 `~/.nuntia/backups/`）再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
 | `nuntia peers remove <peer_id\|@地址> [...] [--yes]` | 删除指定的会话登记（只认完整 peer_id 或精确地址）。预览、备份和消息处理同 `prune`。 |
 | `nuntia register` | 登记会话或设置别名。 |
 | `nuntia send`、`nuntia broadcast`、`nuntia reply` | 发消息、发给多个会话、回复消息。 |
