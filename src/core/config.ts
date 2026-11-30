@@ -121,7 +121,11 @@ export function isPathWithin(child: string, parent: string): boolean {
 }
 
 /** 需要保护的目录：每次调用现算（环境变量、家目录可能变）。不 import adapters，免得成环。 */
-function protectedSpawnDirs(): { home: string; subtreeDirs: Array<{ dir: string; label: string }> } {
+function protectedSpawnDirs(): {
+  home: string;
+  subtreeDirs: Array<{ dir: string; label: string }>;
+  autorunDirs: Array<{ dir: string; label: string }>;
+} {
   const home = os.homedir();
   const env = process.env;
   const pick = (v: string | undefined, fallback: string) => (v?.trim() ? path.resolve(v.trim()) : fallback);
@@ -133,6 +137,17 @@ function protectedSpawnDirs(): { home: string; subtreeDirs: Array<{ dir: string;
       { dir: pick(env.CODEX_HOME, path.join(home, ".codex")), label: "CODEX_HOME" },
       { dir: pick(env.NUNTIA_GEMINI_HOME, path.join(home, ".gemini")), label: "the Gemini home (NUNTIA_GEMINI_HOME / ~/.gemini)" },
       { dir: pick(env.T3CODE_HOME, path.join(home, ".t3")), label: "T3CODE_HOME" },
+    ],
+    // 写进去的文件会被自动执行或当成凭据用的目录：只拒绝它们本身和子目录（不拒上级，
+    // 否则 ~/Documents、~/AppData 下的普通项目也会被拒）。
+    autorunDirs: [
+      { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Microsoft", "Windows", "Start Menu", "Programs", "Startup"), label: "the Windows Startup folder" },
+      { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Claude"), label: "the Claude Desktop config directory" },
+      { dir: path.join(home, "Documents", "PowerShell"), label: "the PowerShell profile directory" },
+      { dir: path.join(home, "Documents", "WindowsPowerShell"), label: "the Windows PowerShell profile directory" },
+      { dir: path.join(home, ".ssh"), label: "~/.ssh" },
+      { dir: path.join(home, ".config", "autostart"), label: "the XDG autostart directory" },
+      { dir: path.join(home, "Library", "LaunchAgents"), label: "~/Library/LaunchAgents" },
     ],
   };
 }
@@ -151,7 +166,7 @@ export function assertSpawnWorkspaceNotProtected(workspace: string): void {
   if (isRemoteOrDevicePath(stripExtendedPrefix(workspace))) refuse("it is a UNC, network or device path");
   const real = realPath(workspace);
   if (path.parse(real).root === real) refuse("it is a filesystem/drive root");
-  const { home, subtreeDirs } = protectedSpawnDirs();
+  const { home, subtreeDirs, autorunDirs } = protectedSpawnDirs();
   if (isPathWithin(home, real)) {
     refuse(isPathWithin(real, home) ? "it is the home directory" : `it is a parent directory of the home directory (${home})`);
   }
@@ -159,6 +174,29 @@ export function assertSpawnWorkspaceNotProtected(workspace: string): void {
     if (isPathWithin(real, dir)) refuse(`it is ${label} (${dir}) or inside it`);
     if (isPathWithin(dir, real)) refuse(`it is a parent directory of ${label} (${dir})`);
   }
+  for (const { dir, label } of autorunDirs) {
+    if (isPathWithin(real, dir)) refuse(`it is ${label} (${dir}) or inside it`);
+  }
+}
+
+/**
+ * 恢复已退出会话（headless resume）前检查它的工作目录：不存在、是远程路径、或者落在受保护目录里，
+ * 都返回原因（调用方按推迟处理，不退回家目录）；没问题返回 null。
+ */
+export function resumeWorkspaceProblem(dir: string | null | undefined): string | null {
+  if (!dir) return "会话没有登记工作目录";
+  if (isRemoteOrDevicePath(stripExtendedPrefix(dir))) return `工作目录 "${dir}" 是 UNC、网络或设备路径`;
+  try {
+    if (!fs.statSync(dir).isDirectory()) return `工作目录 "${dir}" 不是目录`;
+  } catch {
+    return `工作目录 "${dir}" 不存在`;
+  }
+  try {
+    assertSpawnWorkspaceNotProtected(dir);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  return null;
 }
 
 /**

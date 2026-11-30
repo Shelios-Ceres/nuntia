@@ -10,7 +10,7 @@ import {
   formatSpawnPromptFull,
 } from "../core/envelope.js";
 import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
-import { loadNuntiaConfig } from "../core/config.js";
+import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
   ensureNuntiaDirs,
@@ -543,6 +543,11 @@ export class CodexAdapter implements AgentAdapter {
     // Tier 2: Wake unloaded/sleeping Codex thread via detached `codex exec resume`
     // 每次恢复前先写审计；写不进去就不恢复，按入队处理
     const resumeWorkspace = cleanWindowsExtendedPath(peer.workspace_path) || cleanWindowsExtendedPath(peer.cwd) || null;
+    // 工作目录不可用时不恢复（不存在、远程路径、受保护目录）
+    const wsProblem = resumeWorkspaceProblem(resumeWorkspace);
+    if (wsProblem) {
+      return headlessResumeDeferred("codex:queue", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
+    }
     if (
       !appendHeadlessResumeAudit({
         from: fromPeer?.qualified_alias ?? message.from_peer_id,

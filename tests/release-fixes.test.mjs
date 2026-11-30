@@ -11,6 +11,7 @@ import {
   isRemoteOrDevicePath,
   NuntiaRelay,
   NuntiaStore,
+  resumeWorkspaceProblem,
 } from "../dist/core.mjs";
 
 function createTempEnv() {
@@ -124,4 +125,78 @@ describe("L1: .bat 兜底通知不能伪造字段", () => {
     assert.equal(fields.filter((f) => f.startsWith("from=")).length, 1);
     assert.doesNotMatch(text, /body=/, "带 ; 的正文不内联");
   });
+});
+
+describe("安全复审（2026-11-30）的补充修复", () => {
+  it("M4：保留 id `spawning` 不能被认领成调用方或注册", () => {
+    const env = createTempEnv();
+    const store = new NuntiaStore({ dbPath: env.dbPath, blobsDir: env.blobsDir });
+    const relay = new NuntiaRelay({ store, adapters: new AdapterRegistry([]) });
+    try {
+      for (const sid of ["antigravity:spawning", "codex:spawning", "claude:spawning", "spawning"]) {
+        assert.throws(() => relay.resolveSenderPeer(sid, "antigravity"), /reserved Nuntia id/, sid);
+      }
+      assert.throws(() => relay.registerPeer({ agent_kind: "codex", native_id: "spawning" }), /reserved Nuntia id/);
+      assert.equal(store.getPeerById("antigravity:spawning"), null, "不会顺手注册出占位 peer");
+    } finally {
+      relay.close();
+      env.cleanup();
+    }
+  });
+
+  it("H1：会被自动执行或当凭据用的目录也拒绝，但它们的上级（~/Documents 之类）不拒", () => {
+    const home = os.homedir();
+    const appData = process.env.APPDATA?.trim() || path.join(home, "AppData", "Roaming");
+    for (const p of [
+      path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+      path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "x"),
+      path.join(home, ".ssh"),
+      path.join(home, "Documents", "PowerShell"),
+      path.join(home, ".config", "autostart"),
+      path.join(home, "Library", "LaunchAgents"),
+    ]) {
+      assert.throws(() => assertSpawnWorkspaceNotProtected(p), /refused/, p);
+    }
+    for (const p of [path.join(home, "Documents", "my-proj"), path.join(home, ".config", "my-tool")]) {
+      assert.doesNotThrow(() => assertSpawnWorkspaceNotProtected(p), p);
+    }
+  });
+
+  it("M1：恢复会话前的工作目录检查", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-resume-ws-"));
+    try {
+      assert.equal(resumeWorkspaceProblem(dir), null);
+      assert.match(resumeWorkspaceProblem(null), /没有登记/);
+      assert.match(resumeWorkspaceProblem(path.join(dir, "gone")), /不存在/);
+      assert.match(resumeWorkspaceProblem("\\\\attacker-host\\share"), /UNC/);
+      assert.match(resumeWorkspaceProblem(os.homedir()), /home directory/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    "安装脚本找 codex 时不退回裸命令名，也不认相对 PATH 项和 .cmd 外壳",
+    { skip: process.platform !== "win32" },
+    async () => {
+      const { resolveCodexBin } = await import("../scripts/lib/install-common.mjs");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nuntia-codex-bin-"));
+      const saved = { PATH: process.env.PATH, LOCALAPPDATA: process.env.LOCALAPPDATA, CODEX_CLI_PATH: process.env.CODEX_CLI_PATH };
+      try {
+        fs.writeFileSync(path.join(dir, "codex.cmd"), "@echo off\r\n");
+        process.env.PATH = `${dir};.;relative-dir`;
+        process.env.LOCALAPPDATA = dir;
+        delete process.env.CODEX_CLI_PATH;
+        assert.equal(resolveCodexBin().bin, null);
+        fs.writeFileSync(path.join(dir, "codex.exe"), "");
+        assert.equal(resolveCodexBin().bin, path.join(dir, "codex.exe"));
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

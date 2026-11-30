@@ -61,7 +61,9 @@
 
 - **消息类工具要认人。** `nuntia_get_message`、`nuntia_get_thread`、`nuntia_ack` 必须传 `session_id`；只有消息的发件人或收件人能读，只有收件人能 ack，`nuntia_reply` 只接受原收件人。`nuntia_get_thread` 只返回调用方收发过的那些消息。越权请求和消息不存在报同样的错。本机的 `nuntia get`、`thread`、`ack` 命令不受影响。
 - **不再外泄其他会话的输入。** `nuntia_list_peers`、`whoami`、`register`、`get_message` 等 MCP 工具返回的 peer 不再带 `last_user_input`；`topic` 只在会话用 `nuntia_register` 显式设置时才返回，从用户第一条消息推出来的不返回。地址有歧义时，报错里的候选列表同样只显示显式设置的 topic。`nuntia_list_peers` 的 `query` 不再搜索其他会话的输入。本机的 `nuntia peers` 命令照旧显示全部。
-- **spawn 始终拒绝的目录。** 不管已知项目和 `spawn.workspace_roots` 怎么写，家目录本身及其上级、盘符根目录，以及 `NUNTIA_HOME`、Claude 配置目录、`CODEX_HOME`、`~/.gemini`、`T3CODE_HOME` 和它们的子目录、上级目录，一律不能作为 spawn 的工作目录。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，并且在访问文件系统之前就拒绝。
+- **spawn 始终拒绝的目录。** 不管已知项目和 `spawn.workspace_roots` 怎么写，家目录本身及其上级、盘符根目录，以及 `NUNTIA_HOME`、Claude 配置目录、`CODEX_HOME`、`~/.gemini`、`T3CODE_HOME` 和它们的子目录、上级目录，一律不能作为 spawn 的工作目录。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，并且在访问文件系统之前就拒绝。会被自动执行或当成凭据用的目录（Windows 启动文件夹、`%APPDATA%\Claude`、PowerShell profile 目录、`~/.ssh`、`~/.config/autostart`、`~/Library/LaunchAgents`）及其子目录也一律拒绝。
+- **恢复已退出会话时检查工作目录。** 开关打开时，会话登记的工作目录没有、不存在、是远程路径或属于始终拒绝的目录，就不恢复（消息保持 queued），不再退回家目录运行。
+- **保留 id。** `spawning`（spawn 初始消息的占位收件人）不能再用作 session_id 或注册，免得有人借它读到别人的 spawn 任务。
 - **项目名不能被改指向。** 已登记项目的 `workspace_path` 只在原目录已经不存在时才会被新的登记更新。
 - **hook 跳过开关改名。** 让 Nuntia hook 在某个进程里什么都不做的环境变量，统一改为 `NUNTIA_SKIP_HOOKS=1`。旧的两个变量名已删除，不再生效。
 
@@ -98,12 +100,13 @@
 - 地址被当成 `session_id` 传入时，不再注册出多余的 peer。
 - 投递改成原子认领：多个进程同时 flush 时，同一条消息只推一次；推送抛异常时，消息回到队列，不再卡在 delivering。
 - 发给遗留 t3code peer 的 `wake` 消息不再在每次 flush 时被反复选中、刷屏 delivery_log。
+- 安装脚本找 codex 时只认 PATH 里绝对路径目录下的可执行文件，找不到就报错，不再退回裸命令名 `codex`（Windows 上可能先命中当前目录里别人放的文件）。
 - Windows `.bat` 兜底通知去掉 `;`，subject 或短正文里没法再伪造 `from=` 之类的字段。
 
 ### 已知问题
 
 - **调用方身份靠自报。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 可以冒用别人的身份发消息、读别人的收件箱、改别人的登记。计划在以后的版本里把身份绑定到运行环境。
-- 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；本机 CLI 命令不校验调用方。
+- 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；项目名按 agent 种类分开，可以被别的 agent 抢先登记；单次调用没有总大小上限；本机 CLI 命令不校验调用方。
 - 叫醒只在 Claude 会话回合结束后 4 分钟内有效，超出这个窗口的消息要等会话下一次回合结束才送到。
 - 没有删除 peer 或清理过期 peer 的命令，旧身份会越积越多。
 - 只在 Windows 上实测过，macOS 和 Linux 未经真机验证。

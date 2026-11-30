@@ -86,6 +86,14 @@ function assertNotLegacyT3(agentKind: AgentKind | undefined): void {
   }
 }
 
+/** spawn 的初始消息挂在占位收件人 `<kind>:spawning` 名下：这个 id 是保留的，任何人都不能用它注册或当成自己。 */
+const RESERVED_NATIVE_IDS = new Set(["spawning"]);
+function assertNotReservedNativeId(nativeId: string | undefined | null): void {
+  if (nativeId && RESERVED_NATIVE_IDS.has(nativeId.trim().toLowerCase())) {
+    throw new Error(`"${nativeId}" is a reserved Nuntia id and cannot be used as a session ID.`);
+  }
+}
+
 export class NuntiaRelay {
   readonly store: NuntiaStore;
   readonly adapters: AdapterRegistry;
@@ -106,6 +114,7 @@ export class NuntiaRelay {
 
   registerPeer(input: UpsertPeerInput): Peer {
     assertNotLegacyT3(input.agent_kind);
+    assertNotReservedNativeId(input.native_id);
     return this.store.upsertPeer(input);
   }
 
@@ -170,6 +179,7 @@ export class NuntiaRelay {
       const addressedPeer = this.store.resolveAddressExact(trimmed);
       if (addressedPeer) {
         assertNotLegacyT3(addressedPeer.agent_kind);
+        assertNotReservedNativeId(addressedPeer.native_id);
         return addressedPeer;
       }
       throw new Error(
@@ -182,12 +192,14 @@ export class NuntiaRelay {
     const existing = this.store.resolvePeer(trimmed);
     if (existing) {
       assertNotLegacyT3(existing.agent_kind);
+      assertNotReservedNativeId(existing.native_id);
       return existing;
     }
 
     // Auto-register if caller passes a canonical peer_id (`<AgentKind>:<native_id>`)
     if (parsed) {
       assertNotLegacyT3(parsed.agent_kind);
+      assertNotReservedNativeId(parsed.native_id);
       return this.store.upsertPeer({
         agent_kind: parsed.agent_kind,
         native_id: parsed.native_id,
@@ -195,6 +207,7 @@ export class NuntiaRelay {
       });
     }
 
+    assertNotReservedNativeId(trimmed);
     return this.store.upsertPeer({
       agent_kind: defaultAgent,
       native_id: trimmed,

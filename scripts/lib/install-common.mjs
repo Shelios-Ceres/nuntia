@@ -298,12 +298,11 @@ export function rmdirIfEmpty(dir) {
 // ---------------------------------------------------------------- Codex CLI
 
 function lookupOnPath(name) {
-  const exts =
-    process.platform === "win32"
-      ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")]
-      : [""];
+  // 只认 PATH 里的绝对路径目录（相对项会落到当前目录）；Windows 上只认 .exe/.com，
+  // .cmd/.bat 外壳不经 shell 跑不起来，而经 shell 又有注入风险。
+  const exts = process.platform === "win32" ? [".exe", ".com"] : [""];
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
+    if (!dir || !path.isAbsolute(dir)) continue;
     for (const ext of exts) {
       const p = path.join(dir, name + ext);
       try {
@@ -319,7 +318,8 @@ function lookupOnPath(name) {
 /**
  * 找 codex 可执行文件。显式设了 CODEX_CLI_PATH 就只认它：路径不存在、不是文件、
  * 或者 `--version` 跑不通，直接抛 UserError，不退回去找别的 codex。
- * 没设时：Windows/macOS 默认安装位置，再退回 PATH 上的 `codex`。
+ * 没设时：Windows/macOS 默认安装位置，再找 PATH 上的 codex（绝对路径目录里的可执行文件）。
+ * 都找不到时 bin 为 null：不退回裸命令名，免得 Windows 先在当前目录里找到别人放的 codex.exe。
  */
 export function resolveCodexBin() {
   const explicit = process.env.CODEX_CLI_PATH?.trim();
@@ -356,7 +356,7 @@ export function resolveCodexBin() {
     const macAppBin = "/Applications/Codex.app/Contents/Resources/codex";
     if (fs.existsSync(macAppBin)) return { bin: macAppBin, explicit: false };
   }
-  return { bin: "codex", explicit: false };
+  return { bin: lookupOnPath("codex"), explicit: false };
 }
 
 /**

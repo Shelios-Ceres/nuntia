@@ -8,7 +8,7 @@ import {
   formatSpawnPromptFull,
 } from "../core/envelope.js";
 import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
-import { loadNuntiaConfig } from "../core/config.js";
+import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
   ensureNuntiaDirs,
@@ -954,6 +954,11 @@ export class ClaudeAdapter implements AgentAdapter {
     // 恢复已退出的会话 = 无人值守运行：默认关。关闭时不启动进程，消息留在 queued 等 hook 取走。
     if (!loadNuntiaConfig().delivery.allow_headless_resume) {
       return headlessResumeDeferred("claude:print-resume");
+    }
+    // 工作目录不可用时不恢复，也不退回家目录（否则攻击者写的提示词会在家目录里以 acceptEdits 运行）
+    const wsProblem = resumeWorkspaceProblem(rawWorkDir);
+    if (wsProblem) {
+      return headlessResumeDeferred("claude:print-resume", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
     }
 
     const envelope = formatFullEnvelope(message, fromPeer, peer);
