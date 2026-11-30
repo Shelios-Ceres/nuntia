@@ -75,11 +75,6 @@ function sanitizeSegment(raw: string, fallback = "session"): string {
   return cleaned || fallback;
 }
 
-/** 比较工作目录用：统一斜杠、去掉末尾斜杠、转小写（和 resolveProject 的路径匹配一致）。 */
-function normalizeWorkspaceForCompare(p: string): string {
-  return p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-
 function pathStillExists(p: string): boolean {
   try {
     return fs.existsSync(p);
@@ -1571,10 +1566,11 @@ export class NuntiaStore {
     // 已有项目的目录不能被别的会话改指向。
     // 任何会话都能用 nuntia_register(project_name=...) 把自己登记到已有项目名下，hook 随后会拿它自己的 cwd
     // 调用本函数；如果直接覆盖，`nuntia_spawn(project=...)` 就会在攻击者的目录里启动。
-    // 所以已有项目的 workspace_path 只在两种情况下更新：
-    //   1. 原路径已经不存在（项目被搬走了）；
-    //   2. 新旧路径规范化后相同（只是大小写或斜杠不同）。
-    // 其他情况整行保持不变（包括 native_project_id，Claude/Codex 的它就是目录）；
+    // 所以已有项目的 workspace_path 只在原路径已经不存在（项目被搬走了）时才更新。
+    // 原路径还在就整行不动（包括 native_project_id，Claude/Codex 的它就是目录），
+    // 连“看起来是同一个目录”的情况也不更新：之前按规范化路径判断“相同”时，
+    // 可以先传一个指向原目录的 junction/符号链接被判为相同、存进库，再把链接改指向别处，
+    // 照样完成改指向；大小写敏感的卷上，只差大小写的另一个目录也会被误判为相同。
     // 那个会话的 peer 仍然以它自报的项目名登记，只是项目表不跟着变。
     // 原路径为空，或这次没带路径（Antigravity 只更新 projectId）时，沿用原来的更新方式。
     const existing = this.db
@@ -1584,14 +1580,8 @@ export class NuntiaStore {
       .get(agentKind, projName.toLowerCase()) as
       | { workspace_path: string | null }
       | undefined;
-    if (existing && existing.workspace_path && params.workspace_path) {
-      const oldPath = existing.workspace_path;
-      const samePath =
-        normalizeWorkspaceForCompare(oldPath) ===
-        normalizeWorkspaceForCompare(params.workspace_path);
-      if (!samePath && pathStillExists(oldPath)) {
-        return this.resolveProject(projName, agentKind)!;
-      }
+    if (existing && existing.workspace_path && params.workspace_path && pathStillExists(existing.workspace_path)) {
+      return this.resolveProject(projName, agentKind)!;
     }
 
     this.db

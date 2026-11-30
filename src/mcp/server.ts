@@ -18,6 +18,7 @@ import {
   type ClaudePermissionMode,
   type DeliveryMode,
   type DispatchResult,
+  type Peer,
   type ReasoningEffort,
 } from "../core/index.js";
 
@@ -137,6 +138,36 @@ function buildDeliveryHint(result: DispatchResult): {
   return { push_mode: "mailbox_only", needs_wakeup_flush: false };
 }
 
+/**
+ * 返回给 MCP 调用方的“别的会话”信息只含这些公开字段（M5）：
+ * 不含 last_user_input；topic 只在 nuntia_register 显式设置时返回，从用户输入推出来的不返回。
+ * 所有把别的会话的 Peer 交给调用方的工具都要经过这里。
+ */
+function toPublicPeer(p: Peer | null | undefined) {
+  if (!p) return null;
+  return {
+    peer_id: p.peer_id,
+    agent_kind: p.agent_kind,
+    native_id: p.native_id,
+    project_name: p.project_name,
+    alias: p.alias,
+    qualified_alias: p.qualified_alias,
+    topic: p.metadata?.topicSource === "explicit" ? p.topic : null,
+    role: p.role,
+    summary: p.summary,
+    workspace_path: p.workspace_path,
+    model: p.model,
+    status: p.status,
+    last_seen_at: p.last_seen_at,
+  };
+}
+
+/** whoami / register 返回调用方自己的完整信息，只去掉 last_user_input（session_id 可以冒用）。 */
+function withoutUserInput(p: Peer): Omit<Peer, "last_user_input"> {
+  const { last_user_input: _omit, ...rest } = p;
+  return rest;
+}
+
 function textResult(data: unknown) {
   return {
     content: [
@@ -187,7 +218,8 @@ async function main() {
       try {
         const sid = resolveCallerSessionId(session_id);
         const info = relay.whoami(sid, (agent_kind ?? defaultAgent) as AgentKind);
-        return textResult(info);
+        // session_id 是自报的，传别人的 id 就能读到别人的输入：这里也不返回 last_user_input（M5）
+        return textResult({ ...info, peer: withoutUserInput(info.peer) });
       } catch (err) {
         return errorResult(err);
       }
@@ -251,7 +283,7 @@ async function main() {
           // 记下 topic 是显式设置的：nuntia_list_peers 只返回显式设置的 topic，从用户输入推出来的不返回
           metadata: topic?.trim() ? { topicSource: "explicit" } : undefined,
         });
-        return textResult({ ok: true, peer });
+        return textResult({ ok: true, peer: withoutUserInput(peer) });
       } catch (err) {
         return errorResult(err);
       }
@@ -274,7 +306,7 @@ async function main() {
       query: z
         .string()
         .optional()
-        .describe("Search across project, alias, topic, role, summary, last_user_input, or peer_id."),
+        .describe("Search across project, alias, role, summary, or peer_id (other sessions' topics and inputs are not searched)."),
       limit: z.number().int().min(1).max(200).optional().default(30),
     },
     async ({ agent_kind, project, workspace_contains, query, limit }) => {
@@ -297,20 +329,7 @@ async function main() {
         return textResult({
           count: peers.length,
           peers: peers.map((p) => ({
-            peer_id: p.peer_id,
-            agent_kind: p.agent_kind,
-            native_id: p.native_id,
-            project_name: p.project_name,
-            alias: p.alias,
-            qualified_alias: p.qualified_alias,
-            // 只返回 nuntia_register 显式设置的 topic；从用户输入推出来的 topic 不暴露给别的会话
-            topic: p.metadata.topicSource === "explicit" ? p.topic : null,
-            role: p.role,
-            summary: p.summary,
-            workspace_path: p.workspace_path,
-            model: p.model,
-            status: p.status,
-            last_seen_at: p.last_seen_at,
+            ...toPublicPeer(p),
             unread_count: relay.store.countUnread(p.peer_id),
           })),
           spawnable_projects: projects.map((pr) => ({
@@ -829,8 +848,8 @@ async function main() {
         });
         return textResult({
           message: msg,
-          from_peer: relay.store.getPeerById(msg.from_peer_id),
-          to_peer: relay.store.getPeerById(msg.to_peer_id),
+          from_peer: toPublicPeer(relay.store.getPeerById(msg.from_peer_id)),
+          to_peer: toPublicPeer(relay.store.getPeerById(msg.to_peer_id)),
           integrity_ok: verifyMessageIntegrity(msg),
           delivery_log: relay.store.getDeliveryLogs(msg_id),
         });

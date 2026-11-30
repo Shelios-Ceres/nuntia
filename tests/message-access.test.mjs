@@ -51,7 +51,7 @@ describe("M2: 已有项目的 workspace_path 不能被改指向", () => {
       assert.equal(attacked.native_project_id, real);
       assert.equal(store.resolveProject("myapp", "claude").workspace_path, real);
 
-      // 只是大小写 / 斜杠不同：允许更新
+      // 只是大小写 / 斜杠不同：也不更新（原路径还在就整行不动，免得被判“相同”的变体绕过）
       const variant = real.replace(/\\/g, "/").toUpperCase() + "/";
       const same = store.upsertProject({
         project_name: "myapp",
@@ -59,7 +59,19 @@ describe("M2: 已有项目的 workspace_path 不能被改指向", () => {
         native_project_id: variant,
         workspace_path: variant,
       });
-      assert.equal(same.workspace_path, variant);
+      assert.equal(same.workspace_path, real);
+
+      // 指向原目录的 junction/符号链接：不能被存进去，否则之后把链接改指向别处就完成了改指向
+      const link = path.join(env.dir, "link-to-myapp");
+      fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
+      const viaLink = store.upsertProject({
+        project_name: "myapp",
+        agent_kind: "claude",
+        native_project_id: link,
+        workspace_path: link,
+      });
+      assert.equal(viaLink.workspace_path, real);
+      assert.equal(viaLink.native_project_id, real);
 
       // 原路径不存在（项目搬走了）：允许更新
       const gone = path.join(env.dir, "gone-app");
@@ -237,6 +249,22 @@ describe("M5: nuntia_list_peers 不暴露别的会话的输入", () => {
       last_user_input: "SECRET-PROMPT-TEXT please do the thing",
     });
     assert.ok(store.getPeerById("antigravity:hooked-1").topic, "前提：topic 是从用户输入推出来的");
+    // get_message 用：hooked 发给 caller 一条消息，caller 读它时不能顺带拿到 hooked 的输入
+    const caller = store.upsertPeer({ agent_kind: "antigravity", native_id: "caller-1", project_name: "P", alias: "caller" });
+    const thr = store.ensureThread({ subject: "s", created_by: "antigravity:hooked-1" });
+    const getMsg = store.createMessage({
+      from_peer_id: "antigravity:hooked-1",
+      to_peer_id: caller.peer_id,
+      delivery_mode: "queue",
+      subject: "s",
+      body_verbatim: "hello",
+      attachments: [],
+      requires_reply: false,
+      expects_ack: true,
+      hop_count: 0,
+      loop_guard_triggered: false,
+      thread_id: thr.thread_id,
+    });
     store.close();
 
     const child = spawn(process.execPath, [path.resolve("dist/mcp-server.mjs")], {
@@ -310,6 +338,25 @@ describe("M5: nuntia_list_peers 不暴露别的会话的输入", () => {
       assert.equal(hooked.topic, null);
       assert.equal(hooked.workspace_path, "D:/work/p");
       assert.equal(explicit.topic, "EXPLICIT-TOPIC");
+
+      // nuntia_get_message 返回的 from_peer / to_peer 也要脱敏
+      rpc({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "nuntia_get_message",
+          arguments: { session_id: "antigravity:caller-1", msg_id: getMsg.msg_id },
+        },
+      });
+      const msgResp = await waitFor(4);
+      assert.ok(msgResp, "expected get_message response");
+      const msgText = msgResp.result.content[0].text;
+      assert.ok(!msgText.includes("last_user_input"), msgText.slice(0, 200));
+      assert.ok(!msgText.includes("SECRET-PROMPT-TEXT"));
+      const msgParsed = JSON.parse(msgText);
+      assert.equal(msgParsed.from_peer.peer_id, "antigravity:hooked-1");
+      assert.equal(msgParsed.from_peer.topic, null);
     } finally {
       const exited = new Promise((resolve) => child.once("exit", resolve));
       child.kill();
@@ -339,3 +386,4 @@ describe("M5: list_peers query does not search other sessions' input", () => {
     }
   });
 });
+

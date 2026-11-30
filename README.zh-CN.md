@@ -266,7 +266,7 @@ nuntia aliases agent-scoped off
 - **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。
 - **消息类工具会认人。** `nuntia_get_message`、`nuntia_get_thread`、`nuntia_ack` 现在要传 `session_id`，并按它解析出调用方 peer。只有消息的发件人或收件人能读它，只有收件人能 ack；`nuntia_reply` 只接受原消息的收件人（先校验身份，再把消息标成已回复）。`nuntia_get_thread` 只返回调用方作为发件人或收件人的那些消息，所以广播线程里，一个收件人读不到其他人的回复。越权请求得到的报错和消息不存在时一样。调用方身份仍然是它自己传的 `session_id`（见已知问题）；本机的 `nuntia get`、`thread`、`ack` 命令不校验调用方。
 - **`nuntia_list_peers` 不再显示其他会话的输入。** 不再返回 `last_user_input`；`topic` 只在会话用 `nuntia_register` 显式设置时才返回，从第一条用户消息推出来的主题不返回。每个会话的 `workspace_path` 仍会返回，因为 `nuntia_spawn` 靠它选项目。本机的 `nuntia peers` 命令照旧显示全部。
-- **项目名不能被改指向。** 项目的 `workspace_path` 只在原目录已经不存在，或新路径和原路径只有大小写、斜杠的差别时才更新。其他情况项目保留原来的目录；用已有项目名登记的会话，仍然列在那个名字下，但项目不会跟着移动。
+- **项目名不能被改指向。** 项目的 `workspace_path` 只在原目录已经不存在时才更新。其他情况项目保留原来的目录；用已有项目名登记的会话，仍然列在那个名字下，但项目不会跟着移动。
 
 这些限制**管不到**的地方：
 
