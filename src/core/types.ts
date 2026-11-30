@@ -324,6 +324,11 @@ export interface PushResult {
  * flush 时据此跳过，不反复推送。
  */
 export const HEADLESS_DEFERRED_PREFIX = "headless-resume-deferred: ";
+/**
+ * 开关开着，但这个会话没法恢复（工作目录没有、不存在、是远程路径或受保护目录）而推迟的消息。
+ * 重试也不会成功，所以 flush 一律跳过（不管开关），只等 hook 取走。
+ */
+export const HEADLESS_SKIPPED_PREFIX = "headless-resume-skipped: ";
 /** 旧版本写进库里的前缀（只在开关关闭时用过）。过滤时一并认。 */
 export const LEGACY_HEADLESS_DEFERRED_PREFIX = "headless-resume-off: ";
 export const HEADLESS_DEFERRED_REASON =

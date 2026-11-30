@@ -328,22 +328,21 @@ nuntia aliases agent-scoped off
 `nuntia_spawn` 能让一个 agent 在另一个宿主里新开会话，目前有这些限制：
 
 - **提权模式默认关。** 以 `bypassPermissions` 或 `auto` 模式开 Claude 会话，除非 `config.json` 里 `spawn.allow_elevated_permission_modes` 为 `true`，否则被拒绝。没有配置文件或配置写坏，都按关处理。排队中的 spawn 请求，真正执行时会按这个开关再检查一次。其他 spawn 默认用 Claude 的 `acceptEdits` 模式，新会话可以不经询问就修改工作目录里的文件。
-- **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目；所以只要你在家目录或盘符根目录启动过一次，整棵目录树都会被放行。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 的 spawn 不做这项检查，只过下面的“始终拒绝”清单。
-- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`；T3 Code 已不再支持，但这个目录仍受保护），以及它们的任意子目录和任意上级目录。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，而且在访问文件系统之前就拒绝，spawn 请求没法让 Nuntia 去连远程主机。写进去就会被自动执行或当成凭据用的目录同样始终拒绝（包括子目录，但不拒它们的上级）：Windows 启动文件夹、Claude Desktop 的配置目录（`%APPDATA%\Claude`、`~/Library/Application Support/Claude`、`~/.config/Claude`）、PowerShell profile 目录（`~/Documents/PowerShell`、`~/Documents/WindowsPowerShell`，以及 `~/OneDrive/Documents` 下的同名目录）、`~/.ssh`、`~/.config/autostart`、`~/Library/LaunchAgents`。
+- **工作目录受限，但范围很宽。** Claude 和 Codex 的 spawn，`workspace_path` 必须在已知项目目录**或它的任意子目录**里，或者在 `spawn.workspace_roots` 的某个根目录下面。Claude 或 Codex 会话跑过的每个目录，都会被 hook 自动登记成已知项目。登记的目录如果是家目录、家目录的上级或盘符根目录，只放行这个目录本身，不放行子目录，所以在那里开过一次会话不会把整棵目录树放开（`spawn.workspace_roots` 里写的根目录不受这条影响）。Antigravity 会话登记的目录是自报的，不算已知项目。Antigravity 的 spawn 不做这项检查，只过下面的“始终拒绝”清单。
+- **有些目录始终拒绝。** 不管已知项目和 `spawn.workspace_roots` 怎么写，只要工作目录是下面这些，spawn（Claude、Codex、Antigravity 都算）一律被拒：家目录本身及其任意上级（家目录是 `C:\Users\x` 时，`C:\Users` 也拒）；盘符根目录或文件系统根（`C:\`、`/`）；`NUNTIA_HOME`（默认 `~/.nuntia`）、Claude 配置目录（`CLAUDE_CONFIG_DIR`，默认 `~/.claude`）、`CODEX_HOME`（默认 `~/.codex`）、Gemini 目录（`NUNTIA_GEMINI_HOME`，默认 `~/.gemini`）、`T3CODE_HOME`（默认 `~/.t3`；T3 Code 已不再支持，但这个目录仍受保护），以及它们的任意子目录和任意上级目录。默认位置和环境变量指定的位置都受保护，宿主用不同的环境变量启动 MCP 服务，也不会让默认位置失去保护。比较前先把路径解析成真实位置，所以 `..`、大小写、junction、符号链接、`\\?\` 前缀都绕不过去。报错会说明命中了哪一条。普通已知项目的子目录仍然放行。UNC、网络和设备路径（`\\host\share`、`//host/share`、`\\?\UNC\...`）也一律拒绝，而且在访问文件系统之前就拒绝，spawn 请求没法让 Nuntia 去连远程主机。写进去就会被自动执行或当成凭据用的目录同样始终拒绝（包括子目录，但不拒它们的上级）：Windows 启动文件夹、Claude Desktop 的配置目录（`%APPDATA%\Claude`、`~/Library/Application Support/Claude`、`~/.config/Claude`）、PowerShell profile 目录（`~/Documents/PowerShell`、`~/Documents/WindowsPowerShell`，以及 `~/OneDrive/Documents` 下的同名目录）、`~/.ssh`、`~/.config/autostart`、`~/Library/LaunchAgents`。
 - **叫醒已退出的会话默认关。** 给一个没在运行的 Claude 会话或 Codex 线程发 `wake` 消息，除非 `config.json` 里 `delivery.allow_headless_resume` 为 `true`，否则**不会**恢复它（没有配置文件、配置写坏、值不是布尔，都按关处理）。消息保持 `queued`（返回结果会说“已入队，未恢复运行（allow_headless_resume 关闭）”；这不算投递失败，之后的 flush 也不会再推），等那个会话下次启动或回合结束时由它的 hook 取走。正在运行的会话不受影响。对 Codex 来说，发现线程没在运行时，Codex 自己的队列（`codex queue`）里可能已经有一份副本，线程之后运行时这条消息可能出现两次。开关打开时，每次恢复前先往审计日志追加一行 `headless_resume`（见下）；这一行写不进去，就不恢复，消息保持 queued。会话登记的工作目录没有、已经不存在、是 UNC 或网络路径、或者属于上面始终拒绝的目录时，同样不恢复；Nuntia 不会退回到家目录里去跑它。
 - **审计日志。** 每次以 `bypassPermissions` 或 `auto` 模式 spawn Claude 会话，都会往 `~/.nuntia/logs/spawn-audit.log` 追加一行 JSON。字段：`ts`、`from`、`from_peer_id`、`agent_kind`、`workspace`、`permission_mode`、`spawn_id`。日志写不进去时，拒绝 spawn。每次恢复已退出的会话（开关打开时）也往同一个文件追加一行，`event` 为 `"headless_resume"`，字段：`ts`、`from`、`from_peer_id`、`to_peer_id`、`agent_kind`、`workspace`、`permission_mode`（Codex 写 `codex-config`）、`msg_id`。`from` 是调用方自报的身份，而且日志所在目录可能被 spawn 出来的会话改写，所以它只是记录，不能当作防篡改的证据。
-- **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。
+- **调用外部程序。** 传给外部程序的会话 id、thread id、model 名都要过白名单，含 shell 元字符的值会被拒绝，报 `Invalid ...` 错误。在 Windows 上，能解析出可执行文件时 Nuntia 直接运行它；解析不了的 `.cmd` 外壳（包括 npm 给 `claude`、`codex` 生成的那种）经 `cmd.exe` 运行，并且只放行通过严格校验的参数。在 Windows 上，这也决定 Antigravity 对话收到什么：Nuntia 能直接运行 `language_server.exe` 时，只要不超过 12,000 个字符，就传完整消息（信封加正文；正文太长时只带预览）；走 `cmd.exe` 兜底或者超长时，对话收到一行简短通知，再用 `nuntia_get_message` 读正文。
 - **消息类工具会认人。** `nuntia_get_message`、`nuntia_get_thread`、`nuntia_ack` 现在要传 `session_id`，并按它解析出调用方 peer。只有消息的发件人或收件人能读它，只有收件人能 ack；`nuntia_reply` 只接受原消息的收件人（先校验身份，再把消息标成已回复）。`nuntia_get_thread` 只返回调用方作为发件人或收件人的那些消息，所以广播线程里，一个收件人读不到其他人的回复。越权请求得到的报错和消息不存在时一样。调用方身份仍然是它自己传的 `session_id`（见已知问题）；本机的 `nuntia get`、`thread`、`ack` 命令不校验调用方。
+- **大小上限。** 每个字段各有上限（正文和 prompt 1 MB，附件最多 100 个）。另外，一条消息或一次 spawn 的正文加附件合计不能超过 8 MB，一次广播合计不能超过 32 MB（每个收件人各存一份）。超过的调用在写入任何东西之前就被拒绝；大内容请附文件路径。
 - **`nuntia_list_peers` 不再显示其他会话的输入。** 不再返回 `last_user_input`；`topic` 只在会话用 `nuntia_register` 显式设置时才返回，从第一条用户消息推出来的主题不返回。每个会话的 `workspace_path` 仍会返回，因为 `nuntia_spawn` 靠它选项目。本机的 `nuntia peers` 命令照旧显示全部。
 - **项目名不能被改指向。** 项目的 `workspace_path` 只在原目录已经不存在时才更新。其他情况项目保留原来的目录；用已有项目名登记的会话，仍然列在那个名字下，但项目不会跟着移动。
 
 这些限制**管不到**的地方：
 
 - **`delivery.allow_headless_resume` 打开后，被恢复的会话会无人值守地运行。** 消息正文成为新的一轮输入：Claude 会话用 `claude -p --resume` 以 `acceptEdits` 模式恢复，可以改文件；Codex 线程用 `codex exec resume` 恢复，权限取决于你自己的 Codex 配置。审计行只记录“发生过”，不限制会话能做什么。
-- **已知项目包含它的所有子目录。** 家目录一旦成了已知项目（在家目录里跑过一次 Claude 或 Codex 就会），spawn 仍能进入它下面那些不在始终拒绝清单里的敏感位置。
+- **已知项目包含它的所有子目录**（上面说的家目录和盘符根目录除外）。普通已知项目下面，以及 `spawn.workspace_roots` 里的目录下面，只要不在始终拒绝清单里，spawn 都能进去。
 - **项目名按 agent 种类分开。** 一个目前只登记过 Claude 的项目名，可以被 Codex 或 Antigravity 会话用别的目录抢先登记；之后对这个项目名做 Codex spawn，就会在那个目录里跑。失败的 spawn 也可能留下它的项目登记。
-- **受保护目录跟着 Nuntia 进程的环境变量走。** MCP 服务的环境里设了 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等时，默认位置（`~/.claude`、`~/.codex`）不会另外受保护。
-- **单次调用没有总大小上限。** 每个字段都有上限，但一次调用最多能带约 100 MB 的附件，广播还会给每个收件人各存一份。
 - **Antigravity 的投递不看 `allow_headless_resume`。** `agentapi send-message` 会不会让一个关着的 Antigravity 对话跑起来，还没验证过。
 - **本机文件不受保护。** 本机任何能读 `~/.nuntia`（数据库和 `blobs/`）的程序，都能读到所有消息，消息类工具的校验管不到这里。
 
@@ -388,7 +387,9 @@ Codex 的两个文件名（包括数字 `5` 和 `1`）是写死在 Nuntia 里的
 |---|---|
 | `nuntia install <host>` / `nuntia uninstall <host>` | 安装或移除某个宿主的集成。`<host>`：`claude`、`codex`、`antigravity`、`all`。 |
 | `nuntia doctor` | 以 JSON 输出安装和环境状态。 |
-| `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。 |
+| `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。遗留的 t3code 项目默认不列，传 `--agent t3code` 才显示。 |
+| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `~/.nuntia/backups/` 再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
+| `nuntia peers remove <peer_id\|@地址> [...] [--yes]` | 删除指定的会话登记（只认完整 peer_id 或精确地址）。预览、备份和消息处理同 `prune`。 |
 | `nuntia register` | 登记会话或设置别名。 |
 | `nuntia send`、`nuntia broadcast`、`nuntia reply` | 发消息、发给多个会话、回复消息。 |
 | `nuntia spawn` | 在某个宿主里新开会话。 |
@@ -405,7 +406,7 @@ MCP 服务（入口是 `dist/mcp-server.mjs`；安装器在 Claude 和 Codex 里
 |---|---|
 | `nuntia_whoami` | 显示调用方会话的身份。 |
 | `nuntia_register` | 登记会话，或设置别名、角色、主题。 |
-| `nuntia_list_peers` | 列出会话和可 spawn 的项目。 |
+| `nuntia_list_peers` | 列出会话和可 spawn 的项目。`spawnable_projects` 不列遗留的 t3code 项目和目录已经不存在的项目；`native_project_id` 和 `workspace_path` 相同时不重复返回。传 `include_projects: false` 只返回会话。 |
 | `nuntia_send` | 给一个会话发消息。 |
 | `nuntia_broadcast` | 给多个会话发消息。 |
 | `nuntia_spawn` | 在某个宿主里新开会话。 |

@@ -323,7 +323,7 @@ describe("S1/S4 Antigravity：push / spawn / inspectPeer", () => {
     assert.equal(fake.calls().length, 0, "校验失败时不能执行任何东西");
   });
 
-  it("外壳可解析：恶意 model 拒绝；合法 id 直调 exe，发出的仍是 .bat 的简短通知", winOnly, async () => {
+  it("外壳可解析：恶意 model 拒绝；合法 id 直调 exe，内容不长时发完整信封，太长才退回简短通知", winOnly, async () => {
     const fake = makeFake("agy", "shim");
     const adapter = new AntigravityAdapter({ agentApiCmd: fake.shimPath, timeoutMs: 15_000 });
     const proj = "11111111-2222-4333-8444-555555555555";
@@ -344,16 +344,45 @@ describe("S1/S4 Antigravity：push / spawn / inspectPeer", () => {
     // 合法 id：含 URL 编码 %3A 直调 exe 也通过
     const okPush = await adapter.push(makePeer("antigravity", "conv%3Aabc-1"), makeMessage(), null);
     assert.equal(okPush.ok, true, okPush.error);
-    assert.equal(okPush.channel, "antigravity:agentapi(win-bat)");
+    assert.equal(okPush.channel, "antigravity:agentapi(direct-exe)");
     const call = fake.calls()[0];
     // shim 里的前置参数 agentapi 在最前面，然后才是子命令
     assert.deepEqual(call.args.slice(0, 2), ["agentapi", "send-message"]);
     assert.equal(call.args[3], "conv%3Aabc-1");
-    // 内容与改动前一致：单行简短通知，不是完整信封
+    // 直调 exe、内容不长：发完整信封，正文原样带上（接收方不用再调 nuntia_get_message）
     const content = call.args[4];
-    assert.match(content, /^\[NUNTIA RELAY\] ; msg_id=msg_000000001_aaaaaaaaaaaa ; thread_id=thr_000000001_bbbbbbbbbbbb ; /);
-    assert.equal(content.includes("\n"), false);
-    assert.equal(content.includes("VERBATIM BODY BEGIN"), false);
+    assert.match(content, /VERBATIM BODY BEGIN \[[0-9a-f]{16}\]/);
+    assert.ok(content.includes(makeMessage().body_verbatim));
+
+    // 正文很长：完整信封自己就只带预览，并提示用 nuntia_get_message 取全文，长度不会超过命令行上限
+    const longPush = await adapter.push(
+      makePeer("antigravity", "conv-long-1"),
+      makeMessage({ body_verbatim: "x".repeat(20_000) }),
+      null,
+    );
+    assert.equal(longPush.ok, true, longPush.error);
+    assert.equal(longPush.channel, "antigravity:agentapi(direct-exe)");
+    const longContent = fake.calls().at(-1).args[4];
+    assert.match(longContent, /Body is 20000 chars; preview below/);
+    assert.ok(longContent.length < 12_000);
+
+    // 信封本身超过 MAX_DIRECT_FULL_ENVELOPE_CHARS（比如附件很多）：退回单行简短通知
+    const manyAttachments = Array.from({ length: 100 }, (_, i) => ({
+      kind: "file",
+      path: `C:/some/fairly/long/path/to/a/source/file-number-${i}-with-a-long-name.ts`,
+      label: `attachment label number ${i} that is also not short`,
+    }));
+    const hugePush = await adapter.push(
+      makePeer("antigravity", "conv-huge-1"),
+      makeMessage({ attachments: manyAttachments }),
+      null,
+    );
+    assert.equal(hugePush.ok, true, hugePush.error);
+    assert.equal(hugePush.channel, "antigravity:agentapi(win-bat)");
+    const hugeContent = fake.calls().at(-1).args[4];
+    assert.match(hugeContent, /^\[NUNTIA RELAY\] ; msg_id=msg_000000001_aaaaaaaaaaaa ; thread_id=thr_000000001_bbbbbbbbbbbb ; /);
+    assert.equal(hugeContent.includes("\n"), false);
+    assert.equal(hugeContent.includes("VERBATIM BODY BEGIN"), false);
 
     const sp = await adapter.spawn({
       native_project_id: proj,
@@ -369,7 +398,8 @@ describe("S1/S4 Antigravity：push / spawn / inspectPeer", () => {
     const spawnCall = fake.calls().at(-1);
     assert.equal(spawnCall.agyProject, proj);
     assert.equal(spawnCall.args.includes("--model=gemini-3-pro[1m]"), true);
-    assert.match(spawnCall.args.at(-1), /^\[NUNTIA SPAWN\] ; /);
+    // 直调 exe：spawn 的初始任务也带完整内容
+    assert.match(spawnCall.args.at(-1), /^\[NUNTIA SPAWN\] Spawned in project /);
 
     const meta = await adapter.inspectPeer("conv-abc");
     assert.equal(meta?.response?.conversationMetadata?.metadata?.projectId, "p1");

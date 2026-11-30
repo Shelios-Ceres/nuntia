@@ -120,7 +120,11 @@ export function isPathWithin(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-/** 需要保护的目录：每次调用现算（环境变量、家目录可能变）。不 import adapters，免得成环。 */
+/**
+ * 需要保护的目录：每次调用现算（环境变量、家目录可能变）。不 import adapters，免得成环。
+ * 环境变量指定的位置和默认位置都保护（取并集）：宿主拉起 MCP 进程时传的环境变量不一定和你的 shell 一样，
+ * 只看一边的话，另一组目录就没被保护。
+ */
 function protectedSpawnDirs(): {
   home: string;
   subtreeDirs: Array<{ dir: string; label: string }>;
@@ -128,21 +132,30 @@ function protectedSpawnDirs(): {
 } {
   const home = os.homedir();
   const env = process.env;
-  const pick = (v: string | undefined, fallback: string) => (v?.trim() ? path.resolve(v.trim()) : fallback);
+  /** 默认位置 + 环境变量指定的位置（不同时才多一项）。 */
+  const both = (v: string | undefined, fallback: string): string[] => {
+    const fromEnv = v?.trim() ? path.resolve(v.trim()) : null;
+    return fromEnv && fromEnv.toLowerCase() !== fallback.toLowerCase() ? [fallback, fromEnv] : [fallback];
+  };
+  const tag = (dirs: string[], label: string) => dirs.map((dir) => ({ dir, label }));
+  const appDataDirs = both(env.APPDATA, path.join(home, "AppData", "Roaming"));
   return {
     home,
     subtreeDirs: [
-      { dir: getNuntiaHome(), label: "NUNTIA_HOME" },
-      { dir: pick(env.CLAUDE_CONFIG_DIR, path.join(home, ".claude")), label: "the Claude config directory (CLAUDE_CONFIG_DIR)" },
-      { dir: pick(env.CODEX_HOME, path.join(home, ".codex")), label: "CODEX_HOME" },
-      { dir: pick(env.NUNTIA_GEMINI_HOME, path.join(home, ".gemini")), label: "the Gemini home (NUNTIA_GEMINI_HOME / ~/.gemini)" },
-      { dir: pick(env.T3CODE_HOME, path.join(home, ".t3")), label: "T3CODE_HOME" },
+      ...tag(both(env.NUNTIA_HOME, path.join(home, ".nuntia")), "NUNTIA_HOME"),
+      ...tag([getNuntiaHome()], "NUNTIA_HOME"),
+      ...tag(both(env.CLAUDE_CONFIG_DIR, path.join(home, ".claude")), "the Claude config directory (CLAUDE_CONFIG_DIR / ~/.claude)"),
+      ...tag(both(env.CODEX_HOME, path.join(home, ".codex")), "CODEX_HOME (~/.codex)"),
+      ...tag(both(env.NUNTIA_GEMINI_HOME, path.join(home, ".gemini")), "the Gemini home (NUNTIA_GEMINI_HOME / ~/.gemini)"),
+      ...tag(both(env.T3CODE_HOME, path.join(home, ".t3")), "T3CODE_HOME (~/.t3)"),
     ],
     // 写进去的文件会被自动执行或当成凭据用的目录：只拒绝它们本身和子目录（不拒上级，
     // 否则 ~/Documents、~/AppData 下的普通项目也会被拒）。
     autorunDirs: [
-      { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Microsoft", "Windows", "Start Menu", "Programs", "Startup"), label: "the Windows Startup folder" },
-      { dir: path.join(pick(env.APPDATA, path.join(home, "AppData", "Roaming")), "Claude"), label: "the Claude Desktop config directory" },
+      ...appDataDirs.flatMap((a) => [
+        { dir: path.join(a, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"), label: "the Windows Startup folder" },
+        { dir: path.join(a, "Claude"), label: "the Claude Desktop config directory" },
+      ]),
       { dir: path.join(home, "Library", "Application Support", "Claude"), label: "the Claude Desktop config directory (macOS)" },
       { dir: path.join(home, ".config", "Claude"), label: "the Claude Desktop config directory (Linux)" },
       { dir: path.join(home, "Documents", "PowerShell"), label: "the PowerShell profile directory" },
@@ -204,6 +217,18 @@ export function resumeWorkspaceProblem(dir: string | null | undefined): string |
 }
 
 /**
+ * 已知项目能放行哪些目录：一般项目放行它本身和所有子目录。
+ * 但项目目录是家目录、家目录的上级或盘符根目录时（在这些地方开过一次会话就会被登记成项目），
+ * 只放行这个目录本身，不放行子目录；否则整棵家目录树或整个盘都会被放行。
+ */
+function knownProjectAllows(workspace: string, projectDir: string): boolean {
+  if (!isPathWithin(workspace, projectDir)) return false;
+  const real = realPath(projectDir);
+  const broad = path.parse(real).root === real || isPathWithin(os.homedir(), real);
+  return broad ? isPathWithin(projectDir, workspace) : true;
+}
+
+/**
  * spawn 的工作目录检查：先过无条件拒绝清单，再要求在配置的根目录下，或者在已登记的项目目录下。
  * 不满足就抛错并说明怎么放行。knownProjectDirs 要在把新目录登记成项目之前取，否则等于自己给自己放行。
  */
@@ -215,7 +240,7 @@ export function assertSpawnWorkspaceAllowed(
   assertSpawnWorkspaceNotProtected(workspace);
   const roots = config.spawn.workspace_roots;
   if (roots.some((r) => isPathWithin(workspace, r))) return;
-  if (knownProjectDirs.some((d) => d && isPathWithin(workspace, d))) return;
+  if (knownProjectDirs.some((d) => d && knownProjectAllows(workspace, d))) return;
   throw new Error(
     `Spawn workspace "${workspace}" is outside the allowed locations. Allowed: known project directories, or the roots listed in spawn.workspace_roots of ${getNuntiaConfigPath()} (currently: ${roots.length > 0 ? roots.join(", ") : "none"}).`,
   );

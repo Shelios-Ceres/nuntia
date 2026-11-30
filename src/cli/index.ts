@@ -10,6 +10,7 @@ import {
   getNuntiaDbPath,
   getNuntiaHome,
   NuntiaRelay,
+  type Peer,
   readLiveClaudeSessions,
   resolveAgentApiCommand,
   resolveClaudeBin,
@@ -114,6 +115,8 @@ function printHelp(): void {
 
 Usage:
   nuntia peers [--agent antigravity] [--project name] [--query text]
+  nuntia peers prune [--older-than 14d] [--agent claude] [--yes]   (preview unless --yes; backs up the db first)
+  nuntia peers remove <peer_id|@address> [...] [--yes]           (preview unless --yes; backs up the db first)
   nuntia projects [--sync]
   nuntia register --session <id> [--agent antigravity] [--project name] [--alias name] [--topic text] [--role text]
   nuntia send --from <session> --to <alias|peer_id> --body <text> [--subject text] [--mode wake|queue|interrupt] [--requires-reply]
@@ -408,6 +411,67 @@ async function main(): Promise<void> {
           2,
         ),
       );
+      return;
+    }
+
+    if (command === "peers" && (positionals[0] === "prune" || positionals[0] === "remove")) {
+      const sub = positionals[0];
+      const apply = flags.yes === true;
+      let targets: Array<{ peer: Peer; pending: number }>;
+      let cutoff: string | null = null;
+      if (sub === "prune") {
+        const spec = typeof flags["older-than"] === "string" ? flags["older-than"] : "14d";
+        const m = /^(\d+)([dh])$/.exec(spec.trim());
+        if (!m) throw new Error(`--older-than 要写成 <数字>d 或 <数字>h，例如 14d（Invalid --older-than "${spec}"）`);
+        const ms = Number(m[1]) * (m[2] === "d" ? 86_400_000 : 3_600_000);
+        if (ms < 3_600_000) throw new Error("--older-than 至少 1h（--older-than must be at least 1h）");
+        cutoff = new Date(Date.now() - ms).toISOString();
+        targets = relay.store.listPruneCandidates({
+          before: cutoff,
+          agentKind: typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined,
+        });
+      } else {
+        const ids = positionals.slice(1);
+        if (ids.length === 0) throw new Error("Usage: nuntia peers remove <peer_id|@address> [...] [--yes]");
+        targets = ids.map((raw) => {
+          const q = raw.trim().replace(/^@+/, "");
+          const peer = relay.store.getPeerById(q) ?? (q.includes("/") ? relay.store.resolveAddressExact(q) : null);
+          if (!peer) throw new Error(`找不到 peer "${raw}"：只认完整的 peer_id 或精确地址（Peer "${raw}" not found; pass an exact peer_id or address）`);
+          return { peer, pending: relay.store.countPendingFor(peer.peer_id) };
+        });
+      }
+      const listing = targets.map(({ peer, pending }) => ({
+        peer_id: peer.peer_id,
+        qualified_alias: peer.qualified_alias,
+        status: peer.status,
+        last_seen_at: peer.last_seen_at,
+        pending_messages: pending,
+      }));
+      if (!apply) {
+        console.log(
+          JSON.stringify(
+            {
+              mode: "preview",
+              note: "只是预览，什么都没改。加 --yes 才会执行（执行前自动备份数据库）。",
+              ...(cutoff ? { older_than_cutoff: cutoff } : {}),
+              count: listing.length,
+              pending_messages_to_fail: listing.reduce((n, x) => n + x.pending_messages, 0),
+              peers: listing,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backup = path.join(getNuntiaHome(), "backups", `nuntia-before-peers-${sub}-${stamp}.db`);
+      relay.store.backupTo(backup);
+      const result = relay.store.removePeers(
+        listing.map((x) => x.peer_id),
+        `recipient peer was removed by \`nuntia peers ${sub}\``,
+      );
+      console.log(JSON.stringify({ mode: "applied", backup, ...result, peers: listing }, null, 2));
       return;
     }
 

@@ -67,6 +67,15 @@
 - **项目名不能被改指向。** 已登记项目的 `workspace_path` 只在原目录已经不存在时才会被新的登记更新。
 - **hook 跳过开关改名。** 让 Nuntia hook 在某个进程里什么都不做的环境变量，统一改为 `NUNTIA_SKIP_HOOKS=1`。旧的两个变量名已删除，不再生效。
 
+#### Claude 和 Antigravity 优化（2026-11-30）
+
+- **Windows 上 Antigravity 收到的消息格式变了。** 以前一律发一行简短通知，对方要再调 `nuntia_get_message` 才能读到正文。现在 Nuntia 能直接运行 `language_server.exe` 时（默认安装就是这样），只要不超过 12,000 个字符，就发完整信封（正文太长时信封里只带预览）；spawn 的初始任务也一样。经 `cmd.exe` 兜底或者超长时，照旧发简短通知。投递通道名相应多了 `antigravity:agentapi(direct-exe)`。
+- **家目录、它的上级、盘符根目录登记成已知项目时，只放行这个目录本身。** 以前在家目录里开过一次会话，整棵家目录树就都能被 spawn 进去。`spawn.workspace_roots` 里显式写的根目录不受影响。
+- **受保护目录取并集。** 设了 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`NUNTIA_GEMINI_HOME`、`T3CODE_HOME`、`NUNTIA_HOME`、`APPDATA` 时，默认位置和环境变量指定的位置都受保护（以前只保护环境变量指定的那个）。
+- **单次调用有总大小上限。** 一条消息或一次 spawn 的正文加附件不超过 8 MB，一次广播（单条大小 × 收件人数）不超过 32 MB，超过就在写入任何东西之前报错。
+- **`nuntia_list_peers` 的输出精简了。** `spawnable_projects` 不再列遗留的 t3code 项目和目录已经不存在的项目；`native_project_id` 和 `workspace_path` 相同时不再重复返回；新增参数 `include_projects`（默认 true），传 false 只返回会话。CLI 的 `nuntia projects` 默认也不列 t3code 项目（`--agent t3code` 时仍显示）。遗留 t3code 项目的目录也不再算作可 spawn 的已知目录。
+- **没恢复已退出会话的推迟标记改名。** `last_error` 前缀从 `headless-resume-off: ` 改成 `headless-resume-deferred: `（开关关闭、审计写不进去，开关打开后会重试）和 `headless-resume-skipped: `（工作目录没有、不存在、是远程路径或受保护目录，flush 不再重试，只等 hook 取走）。库里已有的旧前缀照样识别。
+
 #### 安装（发布前准备）
 
 - **`NUNTIA_CLAUDE_REWAKE` 的含义反过来了**：以前设 `=1` 才装 asyncRewake，现在默认就装，设 `=0` 才不装。升级后 Claude 会多一个最长 260 秒的异步 `Stop` hook。
@@ -91,6 +100,7 @@
 - `package.json` 加了 `files` 字段和 `prepack`，npm 包里带 `dist/`、插件模板和安装/卸载脚本。
 - 三平台 CI（Windows、macOS、Ubuntu）。
 - `npm run uninstall:all`：在源码仓库里一次卸掉三个宿主的集成。
+- `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` 和 `nuntia peers remove <peer_id|@地址> [...] [--yes]`：清理旧的会话登记。默认只预览；加 `--yes` 时先把数据库备份到 `~/.nuntia/backups/` 再删，发给这些会话、还没投出去的消息标成 `failed`，历史消息、线程和项目登记都保留。`prune` 只按最后活动时间判断。
 - `NUNTIA_SKIP_HOOKS=1`：公开的运行时开关，设在某个 Claude Code 或 Codex 进程的环境里，Nuntia 的 hook 在这个进程里就什么都不做（见上面“访问控制和安全加固”）。
 
 ### 修复
@@ -100,13 +110,14 @@
 - 地址被当成 `session_id` 传入时，不再注册出多余的 peer。
 - 投递改成原子认领：多个进程同时 flush 时，同一条消息只推一次；推送抛异常时，消息回到队列，不再卡在 delivering。
 - 发给遗留 t3code peer 的 `wake` 消息不再在每次 flush 时被反复选中、刷屏 delivery_log。
+- 列会话时的同步不再把所有 Claude 会话和 Codex 线程的 `last_seen_at` 刷成“现在”，改用会话文件自己的更新时间（不会晚于现在，也不会把更晚的时间改回去）；“最后活动时间”和按活跃度排序重新可用。
 - 安装脚本找 codex 时只认 PATH 里绝对路径目录下的可执行文件，找不到就报错，不再退回裸命令名 `codex`（Windows 上可能先命中当前目录里别人放的文件）。
 - Windows `.bat` 兜底通知去掉 `;`，subject 或短正文里没法再伪造 `from=` 之类的字段。
 
 ### 已知问题
 
 - **调用方身份靠自报。** 所有 `nuntia_*` 工具都凭调用方自己传的 `session_id` 认人。被提示注入的 agent 可以冒用别人的身份发消息、读别人的收件箱、改别人的登记。计划在以后的版本里把身份绑定到运行环境。
-- 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；项目名按 agent 种类分开，可以被别的 agent 抢先登记；单次调用没有总大小上限；本机 CLI 命令不校验调用方。
+- 安全模型的其他限制，见 README 的 Security model 一节。例如：打开 `delivery.allow_headless_resume` 后，被恢复的会话会无人值守地运行；spawn 的已知项目包含它的所有子目录；项目名按 agent 种类分开，可以被别的 agent 抢先登记；Antigravity 的投递不看 `allow_headless_resume`；本机 CLI 命令不校验调用方。
 - 叫醒只在 Claude 会话回合结束后 4 分钟内有效，超出这个窗口的消息要等会话下一次回合结束才送到。
 - 没有删除 peer 或清理过期 peer 的命令，旧身份会越积越多。
 - 只在 Windows 上实测过，macOS 和 Linux 未经真机验证。

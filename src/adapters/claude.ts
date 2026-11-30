@@ -7,7 +7,7 @@ import {
   formatFullEnvelope,
   formatSpawnPromptFull,
 } from "../core/envelope.js";
-import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
+import { appendHeadlessResumeAudit, headlessResumeDeferred, headlessResumeSkipped } from "../core/audit.js";
 import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
@@ -958,7 +958,7 @@ export class ClaudeAdapter implements AgentAdapter {
     // 工作目录不可用时不恢复，也不退回家目录（否则攻击者写的提示词会在家目录里以 acceptEdits 运行）
     const wsProblem = resumeWorkspaceProblem(rawWorkDir);
     if (wsProblem) {
-      return headlessResumeDeferred("claude:print-resume", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
+      return headlessResumeSkipped("claude:print-resume", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
     }
 
     const envelope = formatFullEnvelope(message, fromPeer, peer);

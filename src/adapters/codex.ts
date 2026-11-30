@@ -9,7 +9,7 @@ import {
   formatFullEnvelope,
   formatSpawnPromptFull,
 } from "../core/envelope.js";
-import { appendHeadlessResumeAudit, headlessResumeDeferred } from "../core/audit.js";
+import { appendHeadlessResumeAudit, headlessResumeDeferred, headlessResumeSkipped } from "../core/audit.js";
 import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
@@ -546,7 +546,7 @@ export class CodexAdapter implements AgentAdapter {
     // 工作目录不可用时不恢复（不存在、远程路径、受保护目录）
     const wsProblem = resumeWorkspaceProblem(resumeWorkspace);
     if (wsProblem) {
-      return headlessResumeDeferred("codex:queue", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
+      return headlessResumeSkipped("codex:queue", `${wsProblem}，未恢复运行；消息保持 queued 等 hook 取走。`);
     }
     if (
       !appendHeadlessResumeAudit({

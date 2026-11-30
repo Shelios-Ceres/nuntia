@@ -10,6 +10,7 @@ import {
   AGENT_KINDS,
   CLAUDE_PERMISSION_MODES,
   HEADLESS_DEFERRED_PREFIX,
+  HEADLESS_SKIPPED_PREFIX,
   LEGACY_HEADLESS_DEFERRED_PREFIX,
   isAgentKind,
   isClaudePermissionMode,
@@ -760,9 +761,10 @@ export class NuntiaStore {
     const peerId = canonicalPeerId(input.agent_kind, input.native_id);
     const existing = this.getPeerById(peerId);
     const now = nowIso();
+    // 报来的时间不能晚于现在（时钟偏差时文件时间可能在未来，不然会一直排在最前面）
     const reportedSeen =
       input.last_seen_at && !Number.isNaN(Date.parse(input.last_seen_at))
-        ? new Date(input.last_seen_at).toISOString()
+        ? new Date(Math.min(Date.parse(input.last_seen_at), Date.now())).toISOString()
         : null;
     const seenAt = !reportedSeen
       ? now
@@ -957,6 +959,73 @@ export class NuntiaStore {
     }
 
     return this.getPeerById(peerId)!;
+  }
+
+  /**
+   * peer 清理候选：last_seen_at 早于 before 的 peer（可按 agent 过滤）。
+   * 不看 status：新登记的 peer 默认就是 active，很久不活动的会话 status 也不会自己变，只按时间判断。
+   * pending 是发给它、还没投出去（queued / delivering）的消息条数，删掉 peer 时这些消息会被标成 failed。
+   */
+  listPruneCandidates(params: { before: string; agentKind?: AgentKind }): Array<{ peer: Peer; pending: number }> {
+    const clauses = [`last_seen_at < ?`];
+    const args: string[] = [params.before];
+    if (params.agentKind) {
+      clauses.push(`agent_kind = ?`);
+      args.push(params.agentKind);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM peers WHERE ${clauses.join(" AND ")} ORDER BY last_seen_at ASC`)
+      .all(...args) as Record<string, unknown>[];
+    return rows.map((r) => {
+      const peer = this.rowToPeer(r);
+      return { peer, pending: this.countPendingFor(peer.peer_id) };
+    });
+  }
+
+  /** 发给这个 peer、还没投出去（queued / delivering）的消息条数。 */
+  countPendingFor(peerId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM messages WHERE to_peer_id = ? AND status IN ('queued', 'delivering')`)
+      .get(peerId) as { n: number };
+    return Number(row.n);
+  }
+
+  /**
+   * 删除 peer。发给它、还没投出去的消息改成 failed（注明收件人已移除），历史消息、线程、项目登记都保留。
+   * 在一个事务里做完。返回删掉的 peer 数和改成 failed 的消息数。
+   */
+  removePeers(peerIds: string[], reason = "recipient peer was removed"): { removed: number; failed_messages: number } {
+    if (peerIds.length === 0) return { removed: 0, failed_messages: 0 };
+    const failMsgs = this.db.prepare(
+      `UPDATE messages SET status = 'failed', claimed_at = NULL, last_error = ?
+       WHERE to_peer_id = ? AND status IN ('queued', 'delivering')`,
+    );
+    const pendingIds = this.db.prepare(
+      `SELECT msg_id FROM messages WHERE to_peer_id = ? AND status IN ('queued', 'delivering')`,
+    );
+    const delPeer = this.db.prepare(`DELETE FROM peers WHERE peer_id = ?`);
+    let removed = 0;
+    let failed = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of peerIds) {
+        const ids = (pendingIds.all(id) as Array<{ msg_id: string }>).map((r) => r.msg_id);
+        failed += Number(failMsgs.run(reason, id).changes);
+        for (const msgId of ids) this.appendDeliveryLog(msgId, "nuntia:peers-remove", "failed", reason);
+        removed += Number(delPeer.run(id).changes);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return { removed, failed_messages: failed };
+  }
+
+  /** 把整个库备份成一个独立文件（VACUUM INTO，WAL 模式下也是一致的快照）。 */
+  backupTo(filePath: string): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    this.db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`);
   }
 
   getPeerById(peerId: string): Peer | null {
@@ -1386,6 +1455,9 @@ export class NuntiaStore {
       `p.agent_kind <> 't3code'`,
     ];
     const params: (string | number)[] = [];
+    // 工作目录不可用而没恢复的消息：重试也不会成功，不管开关一律跳过，等 hook 取走
+    clauses.push(`(m.last_error IS NULL OR m.last_error NOT LIKE ?)`);
+    params.push(`${HEADLESS_SKIPPED_PREFIX}%`);
     if (options?.excludeHeadlessDeferred) {
       // 没有恢复已退出会话而推迟的消息：等 hook 取走，不再推送（新旧两种前缀都认）
       clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);

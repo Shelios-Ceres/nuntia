@@ -121,8 +121,9 @@ describe("spawn workspace: unconditional deny list", () => {
       }
       // 它们共同的上级目录
       refused(custom, /parent directory of/);
-      // 改了环境变量后，默认位置不再受保护（只保护实际生效的目录）
-      assert.doesNotThrow(() => assertSpawnWorkspaceNotProtected(path.join(home, ".codex", "sub")));
+      // 改了环境变量后，默认位置仍然受保护（取并集：宿主传给 MCP 进程的环境变量不一定和你的 shell 一样）
+      refused(path.join(home, ".codex", "sub"), /CODEX_HOME/);
+      refused(path.join(home, ".claude"), /Claude config directory/);
     } finally {
       useDefaultLayout();
     }

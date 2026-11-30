@@ -42,6 +42,7 @@ function appendSpawnAudit(entry: {
   return appendAuditLine(entry);
 }
 import {
+  type Attachment,
   isReasoningEffort,
   REASONING_EFFORTS,
   type AgentKind,
@@ -63,6 +64,7 @@ import {
   type UpsertPeerInput,
   type PushResult,
   HEADLESS_DEFERRED_PREFIX,
+  HEADLESS_SKIPPED_PREFIX,
   HEADLESS_DEFERRED_REASON,
 } from "./types.js";
 
@@ -92,6 +94,43 @@ function assertNotReservedNativeId(nativeId: string | undefined | null): void {
   if (nativeId && RESERVED_NATIVE_IDS.has(nativeId.trim().toLowerCase())) {
     throw new Error(`"${nativeId}" is a reserved Nuntia id and cannot be used as a session ID.`);
   }
+}
+
+/** 单次调用（一条消息或一次 spawn）的正文加附件，总字节数上限。 */
+export const MAX_CALL_PAYLOAD_BYTES = 8 * 1024 * 1024;
+/** 一次广播实际写盘的总字节数上限（单条大小 × 收件人数）。 */
+export const MAX_BROADCAST_TOTAL_BYTES = 32 * 1024 * 1024;
+
+function payloadBytes(body: string | undefined, attachments: Attachment[] | undefined): number {
+  let n = Buffer.byteLength(body ?? "", "utf8");
+  for (const a of attachments ?? []) {
+    n += Buffer.byteLength(a.content ?? "", "utf8");
+    n += Buffer.byteLength(a.path ?? "", "utf8") + Buffer.byteLength(a.label ?? "", "utf8");
+  }
+  return n;
+}
+
+/** 字段各自有上限，但合起来仍可能很大（附件 100 × 1 MB）；按总量再挡一次，免得把磁盘写满。 */
+function assertPayloadSize(body: string | undefined, attachments: Attachment[] | undefined, copies = 1): void {
+  const one = payloadBytes(body, attachments);
+  if (one > MAX_CALL_PAYLOAD_BYTES) {
+    throw new Error(
+      `Message too large: body + attachments are ${one} bytes, the limit is ${MAX_CALL_PAYLOAD_BYTES} bytes per call. Put large content in a file and attach its path instead.`,
+    );
+  }
+  if (copies > 1 && one * copies > MAX_BROADCAST_TOTAL_BYTES) {
+    throw new Error(
+      `Broadcast too large: ${one} bytes × ${copies} recipients exceeds ${MAX_BROADCAST_TOTAL_BYTES} bytes. Send a smaller message, fewer recipients, or attach a file path instead.`,
+    );
+  }
+}
+
+/** 去掉推迟标记前缀，只留给人看的原因。 */
+function stripDeferPrefix(reason: string): string {
+  for (const prefix of [HEADLESS_DEFERRED_PREFIX, HEADLESS_SKIPPED_PREFIX]) {
+    if (reason.startsWith(prefix)) return reason.slice(prefix.length);
+  }
+  return reason;
 }
 
 export class NuntiaRelay {
@@ -231,6 +270,7 @@ export class NuntiaRelay {
   }
 
   async send(input: SendMessageInput): Promise<DispatchResult> {
+    assertPayloadSize(input.body, input.attachments);
     const fromPeer = this.resolveSenderPeer(input.from_peer_id);
     const toPeer = this.store.resolvePeer(input.to);
     if (!toPeer) {
@@ -436,7 +476,7 @@ export class NuntiaRelay {
         push_attempted: false,
         push_succeeded: false,
         delivery_channel: "mailbox",
-        warning: reason.startsWith(HEADLESS_DEFERRED_PREFIX) ? reason.slice(HEADLESS_DEFERRED_PREFIX.length) : reason,
+        warning: stripDeferPrefix(reason),
       };
     }
 
@@ -542,6 +582,7 @@ export class NuntiaRelay {
   }
 
   async broadcast(input: BroadcastMessageInput): Promise<BroadcastResult> {
+    assertPayloadSize(input.body, input.attachments);
     const fromPeer = this.resolveSenderPeer(input.from_peer_id);
 
     const hasExplicitTargets = Array.isArray(input.to) && input.to.length > 0;
@@ -615,6 +656,7 @@ export class NuntiaRelay {
         "No matching recipients found for broadcast (excluding sender). Check `nuntia_list_peers`.",
       );
     }
+    assertPayloadSize(input.body, input.attachments, targets.length);
 
     const subject =
       input.subject?.trim() ||
@@ -840,6 +882,8 @@ export class NuntiaRelay {
         cwd: cwd ?? existing?.cwd ?? null,
         model: thread.model ?? existing?.model ?? null,
         status: existing?.status ?? "idle",
+        // 和 Claude 同步一样：用线程自己的更新时间，不把它刷成“刚刚活动”（否则会把 Claude 会话挤出默认列表）
+        last_seen_at: thread.updated_at_iso,
         metadata: {
           codexName: thread.name,
           codexSource: thread.source,
@@ -1158,7 +1202,8 @@ export class NuntiaRelay {
   private knownSpawnProjectDirs(): Array<string | null> {
     return this.store
       .listProjects()
-      .filter((p) => p.agent_kind !== "antigravity")
+      // Antigravity 登记的目录可能是自报的；遗留的 t3code 项目已经不能 spawn，也不再算已知目录
+      .filter((p) => p.agent_kind !== "antigravity" && p.agent_kind !== "t3code")
       .map((p) => p.workspace_path);
   }
 
@@ -1205,6 +1250,7 @@ export class NuntiaRelay {
   ): Promise<SpawnResult> {
     const agentKind: AgentKind = input.agent_kind ?? "antigravity";
     assertNotLegacyT3(agentKind);
+    assertPayloadSize(input.prompt, input.attachments);
     const fromPeer = this.resolveSenderPeer(input.from_peer_id, agentKind);
     // 权限模式：最先检查，被拒时既不留下消息，也不会把目录登记成项目。
     // bypassPermissions / auto 由 spawn.allow_elevated_permission_modes 控制：代码默认关闭，需要的机器在 config.json 里显式打开，每次使用都记一行审计日志。

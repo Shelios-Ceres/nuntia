@@ -20,6 +20,7 @@ import {
   type DispatchResult,
   type Peer,
   type ReasoningEffort,
+  isRemoteOrDevicePath,
 } from "../core/index.js";
 
 // thread_id 会进入 cmd.exe 通知和日志，入口统一按 id 规则校验
@@ -311,8 +312,13 @@ async function main() {
         .optional()
         .describe("Search across project, alias, role, summary, or peer_id (other sessions' topics and inputs are not searched)."),
       limit: z.number().int().min(1).max(200).optional().default(30),
+      include_projects: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Also return spawnable_projects (default true). Pass false when you only need the peers, to keep the result small."),
     },
-    async ({ agent_kind, project, workspace_contains, query, limit }) => {
+    async ({ agent_kind, project, workspace_contains, query, limit, include_projects }) => {
       try {
         if (!agent_kind || agent_kind === "codex") {
           relay.syncCodexPeers({ limit: 30, maxAgeHours: 168 });
@@ -328,21 +334,36 @@ async function main() {
           limit,
           public_fields_only: true,
         });
-        // 遗留的 t3code 项目 spawn 不了，不列进 spawnable_projects
+        const peerList = peers.map((p) => ({
+          ...toPublicPeer(p),
+          unread_count: relay.store.countUnread(p.peer_id),
+        }));
+        if (!include_projects) {
+          return textResult({ count: peers.length, peers: peerList });
+        }
+        // 只列真能 spawn 的项目：去掉遗留的 t3code 项目和目录已经不存在的项目（删掉的 worktree、临时目录等）。
+        // 远程路径不去碰文件系统，直接不列。native_project_id 和 workspace_path 相同时不重复返回。
         const projects = relay.store
           .listProjects(agent_kind as AgentKind | undefined)
-          .filter((pr) => pr.agent_kind !== "t3code");
+          .filter((pr) => pr.agent_kind !== "t3code")
+          .filter((pr) => {
+            const ws = pr.workspace_path?.trim();
+            if (!ws) return true;
+            if (isRemoteOrDevicePath(ws)) return false;
+            try {
+              return fs.statSync(ws).isDirectory();
+            } catch {
+              return false;
+            }
+          });
         return textResult({
           count: peers.length,
-          peers: peers.map((p) => ({
-            ...toPublicPeer(p),
-            unread_count: relay.store.countUnread(p.peer_id),
-          })),
+          peers: peerList,
           spawnable_projects: projects.map((pr) => ({
             project_name: pr.project_name,
             agent_kind: pr.agent_kind,
             workspace_path: pr.workspace_path,
-            native_project_id: pr.native_project_id,
+            ...(pr.native_project_id !== pr.workspace_path ? { native_project_id: pr.native_project_id } : {}),
           })),
         });
       } catch (err) {

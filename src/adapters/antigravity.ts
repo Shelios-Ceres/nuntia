@@ -80,6 +80,18 @@ function viaCmd(inv: AgentApiInvocation): boolean {
   return inv.isWindowsBat && !inv.direct;
 }
 
+/**
+ * 直接运行 exe（不经 cmd.exe）时，完整信封作为一个参数传过去的长度上限（字符）。
+ * Windows 整条命令行最多约 32767 个字符，留出余量；超过就退回单行通知，接收方再用 nuntia_get_message 取全文。
+ */
+export const MAX_DIRECT_FULL_ENVELOPE_CHARS = 12_000;
+
+/** 这次调用能不能直接带完整内容：不在 Windows .bat 上，或者 .bat 已经被解析成直接运行 exe、且内容不太长。 */
+function canSendFull(inv: AgentApiInvocation, text: string): boolean {
+  if (!inv.isWindowsBat) return true;
+  return !viaCmd(inv) && text.length <= MAX_DIRECT_FULL_ENVELOPE_CHARS;
+}
+
 export function resolveAgentApiCommand(
   overrideCmd?: string,
   options?: {
@@ -225,8 +237,9 @@ export class AntigravityAdapter implements AgentAdapter {
     }
 
     try {
-      if (!inv.isWindowsBat) {
-        const content = formatFullEnvelope(message, fromPeer, peer);
+      const fullContent = formatFullEnvelope(message, fromPeer, peer);
+      if (canSendFull(inv, fullContent)) {
+        const content = fullContent;
         const plan = planExec(inv, [
           "send-message",
           `--title=${title}`,
@@ -242,13 +255,13 @@ export class AntigravityAdapter implements AgentAdapter {
         });
         return {
           ok: true,
-          channel: "antigravity:agentapi",
+          channel: inv.isWindowsBat ? "antigravity:agentapi(direct-exe)" : "antigravity:agentapi",
           detail: (stdout || stderr || "sent").trim().slice(0, 500),
         };
       }
 
-      // Windows .bat 入口：无论直调 exe 还是退回 cmd.exe，都保持发单行简短通知，
-      // 接收端行为不变；接收方再用 nuntia_get_message(msg_id) 取完整原文。
+      // Windows .bat 入口，经 cmd.exe 兜底，或者内容太长：发单行简短通知，
+      // 接收方再用 nuntia_get_message(msg_id) 取完整原文。
       const safeContent = formatWindowsBatchSafeNotice(message, fromPeer);
       const plan = planExec(inv, [
         "send-message",
@@ -346,15 +359,16 @@ export class AntigravityAdapter implements AgentAdapter {
       args.push(`--title=${cleanTitle}`);
     }
 
-    const promptText = inv.isWindowsBat
-      ? formatSpawnPromptWindowsBatchSafe({
-          message: params.message,
-          fromPeer: params.fromPeer,
-          projectName: params.project_name,
-          alias: params.alias,
-        })
-      : formatSpawnPromptFull({
-          agentKind: "antigravity",
+    const fullPrompt = formatSpawnPromptFull({
+      agentKind: "antigravity",
+      message: params.message,
+      fromPeer: params.fromPeer,
+      projectName: params.project_name,
+      alias: params.alias,
+    });
+    const promptText = canSendFull(inv, fullPrompt)
+      ? fullPrompt
+      : formatSpawnPromptWindowsBatchSafe({
           message: params.message,
           fromPeer: params.fromPeer,
           projectName: params.project_name,
