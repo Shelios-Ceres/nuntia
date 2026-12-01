@@ -112,9 +112,13 @@ describe("归档别名辅助函数", () => {
     assert.equal(isArchiveSuffixedAlias("Lead-1-archive"), true);
     assert.equal(isArchiveSuffixedAlias("Lead-1-archive-2"), true);
     assert.equal(isArchiveSuffixedAlias("Lead-1-ARCHIVE-10"), true);
+    assert.equal(isArchiveSuffixedAlias("Lead-1-archived"), true);
+    assert.equal(isArchiveSuffixedAlias("Lead-1-Archived"), true);
+    assert.equal(isArchiveSuffixedAlias("Lead-1-archived-2"), true);
     assert.equal(isArchiveSuffixedAlias("Lead-1"), false);
     assert.equal(isArchiveSuffixedAlias("Lead-1-archive-x"), false);
     assert.equal(isArchiveSuffixedAlias("archive"), false);
+    assert.equal(isArchiveSuffixedAlias("archived"), false);
 
     assert.equal(isDefaultAutoAlias("agy-1", "antigravity"), true);
     assert.equal(isDefaultAutoAlias("AGY-42", "antigravity"), true);
@@ -125,8 +129,12 @@ describe("归档别名辅助函数", () => {
 
     assert.equal(stripArchiveSuffix("Lead-1-archive"), "Lead-1");
     assert.equal(stripArchiveSuffix("Lead-1-archive-3"), "Lead-1");
+    assert.equal(stripArchiveSuffix("Lead-1-Archived"), "Lead-1");
+    assert.equal(stripArchiveSuffix("Lead-1-archived-2"), "Lead-1");
+    assert.equal(stripArchiveSuffix(" Lead-1-archived "), "Lead-1");
     assert.equal(stripArchiveSuffix("Lead-1"), "Lead-1");
     assert.equal(stripArchiveSuffix("-archive"), "-archive");
+    assert.equal(stripArchiveSuffix("-archived"), "-archived");
   });
 });
 
@@ -616,6 +624,7 @@ describe("存量清理 API 推演一致性与 CLI `nuntia peers release-aliases`
       env.conv("c-arch-custom", { archived: true });
       env.conv("c-arch-auto", { archived: true });
       env.conv("c-arch-already", { archived: true });
+      env.conv("c-arch-already-d", { archived: true });
       env.conv("c-gone-custom", { exists: false });
       env.conv("c-live", { archived: false });
 
@@ -624,11 +633,12 @@ describe("存量清理 API 推演一致性与 CLI `nuntia peers release-aliases`
         const p1 = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-arch-custom", project_name: "proj-a", alias: "Lead-1" });
         const p2 = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-arch-auto", project_name: "proj-a" }); // agy-1
         const p3 = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-arch-already", project_name: "proj-a", alias: "Rule-1-archive" });
+        const p3d = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-arch-already-d", project_name: "proj-a", alias: "Rule-2-Archived" });
         const p4 = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-gone-custom", project_name: "proj-a", alias: "Setting-A" });
         const p5 = store.upsertPeer({ agent_kind: "antigravity", native_id: "c-live", project_name: "proj-a", alias: "Active-1" });
         const p6 = store.upsertPeer({ agent_kind: "claude", native_id: "claude-arch-1", project_name: "proj-a", alias: "Claude-Old" });
         store.setPeerStatus(p6.peer_id, "archived");
-        for (const p of [p1, p2, p3, p4, p5, p6]) makeOld(store, p.peer_id);
+        for (const p of [p1, p2, p3, p3d, p4, p5, p6]) makeOld(store, p.peer_id);
       } finally {
         store.close();
       }
@@ -714,6 +724,7 @@ describe("存量清理 API 推演一致性与 CLI `nuntia peers release-aliases`
         assert.equal(verifyStore.getPeerById("claude:claude-arch-1").alias, "Claude-Old-archive");
         assert.equal(verifyStore.getPeerById("antigravity:c-arch-auto").alias, "agy-1");
         assert.equal(verifyStore.getPeerById("antigravity:c-arch-already").alias, "Rule-1-archive");
+        assert.equal(verifyStore.getPeerById("antigravity:c-arch-already-d").alias, "Rule-2-Archived");
         assert.equal(verifyStore.getPeerById("antigravity:c-live").alias, "Active-1");
 
         // releaseInactiveAliases 跳过已恢复活跃 / 不存在的 peer_id

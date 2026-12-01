@@ -179,7 +179,7 @@ function defaultAliasBase(agentKind: AgentKind): string {
   return agentKind;
 }
 
-const ARCHIVE_SUFFIX_RE = /-archive(?:-\d+)?$/i;
+const ARCHIVE_SUFFIX_RE = /-archived?(?:-\d+)?$/i;
 
 export function isInactivePeerStatus(status: unknown): status is "archived" | "gone" {
   return status === "archived" || status === "gone";
@@ -195,8 +195,9 @@ export function isDefaultAutoAlias(alias: string, agentKind: AgentKind): boolean
 }
 
 export function stripArchiveSuffix(alias: string): string {
-  const stripped = alias.replace(ARCHIVE_SUFFIX_RE, "");
-  return stripped.length > 0 ? stripped : alias;
+  const trimmed = alias.trim();
+  const stripped = trimmed.replace(ARCHIVE_SUFFIX_RE, "");
+  return stripped.length > 0 ? stripped : trimmed;
 }
 
 export interface AliasReleaseCandidate {
