@@ -88,6 +88,9 @@
 - annotations 只认顶层的 `archived:true`：引号里的内容（比如标题）和 `{}` 嵌套块不算。
 - 新增环境变量 `NUNTIA_ANTIGRAVITY_DATA_DIR`，只用来覆盖读归档状态时的 agy 数据目录（主要给测试用）。
 - `nuntia peers prune` 新增 `--archived`、`--gone`。
+- **已归档 / 已消失 peer 的别名按需自动让位**：当新会话通过 `nuntia_register`、`nuntia register` 或 `nuntia_spawn` / `nuntia spawn` 显式请求一个已被 `archived` 或 `gone` 状态 peer 占用的别名时，会在同一事务内自动将旧 peer 改名为 `<原别名>-archive`（冲突时递增为 `-archive-2`、`-archive-3`……），再把原名分配给新会话；只改 `alias`/`alias_lower`，保留旧 peer 的 `peer_id`、`status`、`last_seen_at` 与全部历史消息。无人复用其别名时，归档与取消归档行为不变（仍保留原名恢复）。
+- 别名前缀解析（`resolvePeer`）不再匹配 `archived` / `gone` 状态的 peer，避免释放别名后按短前缀寻址误命中 `*-archive` 或与同名活跃会话产生歧义；精确地址、`peer_id` 和 `native_id`（含短前缀）查找仍保持不变。
+- 新增 `nuntia peers release-aliases [--archived] [--gone] [--agent <kind>] [--include-auto] [--yes]`：批量释放存量 `archived` / `gone` peer 占用的别名（默认跳过已带 `-archive` 后缀及默认自动别名，只预览；加 `--yes` 前先备份数据库到 `<NUNTIA_HOME>/backups/`）。
 
 #### 安装（发布前准备）
 

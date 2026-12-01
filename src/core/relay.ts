@@ -18,6 +18,7 @@ import {
   canonicalPeerId,
   deriveProjectName,
   formatQualifiedAlias,
+  isInactivePeerStatus,
   NuntiaStore,
   parseAgentAddress,
   parseCanonicalPeerId,
@@ -169,6 +170,12 @@ export class NuntiaRelay {
   registerPeer(input: UpsertPeerInput): Peer {
     assertNotLegacyT3(input.agent_kind);
     assertNotReservedNativeId(input.native_id);
+    if (input.alias?.trim()) {
+      const conflict = this.store.findAliasConflictForInput(input);
+      if (conflict && conflict.agent_kind === "antigravity") {
+        this.syncSingleAntigravityPeerState(conflict);
+      }
+    }
     return this.store.upsertPeer(input);
   }
 
@@ -869,6 +876,55 @@ export class NuntiaRelay {
   }
 
   /**
+   * 单条 antigravity 登记与 agy 本机状态对齐的核心实现，
+   * 供定向检查（`syncSingleAntigravityPeerState`）与全量同步（`syncAntigravityArchiveStates`）共用。
+   */
+  private applyAntigravityPeerStateSync(
+    peer: Peer,
+    counts?: { archived: number; gone: number; restored: number },
+  ): Peer {
+    if (peer.agent_kind !== "antigravity") return peer;
+    const read = this.antigravityStateReader(peer.native_id);
+    if (read === null) return peer;
+    // 对话文件不在、但登记在 1 小时内有过活动的，不判 gone（agy 可能还没把新对话写盘）
+    const state =
+      read === "gone" && Date.now() - Date.parse(peer.last_seen_at) < 60 * 60 * 1000
+        ? null
+        : read === "archived" || read === "gone"
+          ? read
+          : null;
+    if (state) {
+      if (this.store.setPeerStatus(peer.peer_id, state) && counts) {
+        counts[state] += 1;
+      }
+      // 归档前就在排队、还没打标记的消息也补上标记，免得被别处的 flush 推过去
+      this.store.markQueuedSkippedFor(
+        peer.peer_id,
+        `${TARGET_INACTIVE_PREFIX}the target Antigravity conversation is ${state === "archived" ? "archived" : "no longer there"}; not pushed.`,
+      );
+      return peer.status === state ? peer : { ...peer, status: state };
+    }
+    if (read === "active") {
+      let nextPeer = peer;
+      if (isInactivePeerStatus(peer.status)) {
+        if (this.store.setPeerStatus(peer.peer_id, "idle") && counts) {
+          counts.restored += 1;
+        }
+        nextPeer = { ...peer, status: "idle" };
+      }
+      // 对话在用：不管登记的 status 是不是已经被 hook 改回 active，都清掉旧的“目标不活跃”标记，
+      // 让之前没推的排队消息重新交给 flush
+      this.store.clearSkipMarks(peer.peer_id, TARGET_INACTIVE_PREFIX);
+      return nextPeer;
+    }
+    return peer;
+  }
+
+  private syncSingleAntigravityPeerState(peer: Peer): Peer {
+    return this.applyAntigravityPeerStateSync(peer);
+  }
+
+  /**
    * 把 antigravity 登记的 status 和 agy 本机的对话状态对齐（只读 agy 的数据）：
    * 已归档 → archived，对话文件不在 → gone；之前是 archived/gone、现在又在用 → idle，
    * 并清掉发给它、还在排队的消息上的“目标不活跃”标记，让 flush 重新推送。别名和 last_seen_at 都不动。
@@ -877,25 +933,7 @@ export class NuntiaRelay {
   syncAntigravityArchiveStates(): { archived: number; gone: number; restored: number } {
     const counts = { archived: 0, gone: 0, restored: 0 };
     for (const peer of this.store.listPeers({ agent_kind: "antigravity", unlimited: true })) {
-      const read = this.antigravityStateReader(peer.native_id);
-      if (read === null) continue;
-      const state = read === "active" ? null : this.antigravityInactiveState(peer);
-      if (state) {
-        if (this.store.setPeerStatus(peer.peer_id, state)) counts[state] += 1;
-        // 归档前就在排队、还没打标记的消息也补上标记，免得被别处的 flush 推过去
-        this.store.markQueuedSkippedFor(
-          peer.peer_id,
-          `${TARGET_INACTIVE_PREFIX}the target Antigravity conversation is ${state === "archived" ? "archived" : "no longer there"}; not pushed.`,
-        );
-      } else if (read === "active") {
-        if (peer.status === "archived" || peer.status === "gone") {
-          this.store.setPeerStatus(peer.peer_id, "idle");
-          counts.restored += 1;
-        }
-        // 对话在用：不管登记的 status 是不是已经被 hook 改回 active，都清掉旧的“目标不活跃”标记，
-        // 让之前没推的排队消息重新交给 flush
-        this.store.clearSkipMarks(peer.peer_id, TARGET_INACTIVE_PREFIX);
-      }
+      this.applyAntigravityPeerStateSync(peer, counts);
     }
     return counts;
   }
@@ -1240,7 +1278,14 @@ export class NuntiaRelay {
       };
       let newPeer: Peer;
       try {
-        newPeer = this.store.upsertPeer({ ...peerInput, alias: req.alias ?? undefined });
+        const upsertInput = { ...peerInput, alias: req.alias ?? undefined };
+        if (req.alias) {
+          const conflict = this.store.findAliasConflictForInput(upsertInput);
+          if (conflict && conflict.agent_kind === "antigravity") {
+            this.syncSingleAntigravityPeerState(conflict);
+          }
+        }
+        newPeer = this.store.upsertPeer(upsertInput);
       } catch (err) {
         if (!req.alias) throw err;
         // 预检之后别名被别人占了（并发 spawn）：会话已经建好，退回自动编号，不要卡住请求
@@ -1552,12 +1597,15 @@ export class NuntiaRelay {
         : cleanAlias || null;
 
     if (strippedAlias) {
-      const conflict = this.store.isAliasTakenInProject(
+      let conflict = this.store.isAliasTakenInProject(
         proj.project_name,
         strippedAlias,
         agentKind,
       );
-      if (conflict) {
+      if (conflict && conflict.agent_kind === "antigravity") {
+        conflict = this.syncSingleAntigravityPeerState(conflict);
+      }
+      if (conflict && !isInactivePeerStatus(conflict.status)) {
         throw new Error(
           `Alias "@${conflict.qualified_alias}" is already taken by peer "${conflict.peer_id}". Choose another alias before spawning.`,
         );

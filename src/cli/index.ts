@@ -118,6 +118,7 @@ Usage:
   nuntia peers [--agent antigravity] [--project name] [--query text]
   nuntia peers prune [--older-than 14d] [--archived] [--gone] [--agent claude] [--yes]   (preview unless --yes; backs up the db first)
   nuntia peers remove <peer_id|@address> [...] [--yes]           (preview unless --yes; backs up the db first)
+  nuntia peers release-aliases [--archived] [--gone] [--agent antigravity] [--include-auto] [--yes]   (preview unless --yes; backs up the db first)
   nuntia projects [--sync]
   nuntia register --session <id> [--agent antigravity] [--project name] [--alias name] [--topic text] [--role text]
   nuntia send --from <session> --to <alias|peer_id> --body <text> [--subject text] [--mode wake|queue|interrupt] [--requires-reply]
@@ -527,6 +528,129 @@ async function main(): Promise<void> {
             failed_messages: result.failed_messages,
             peers: listing.filter((x) => removedSet.has(x.peer_id)),
             skipped: listing.filter((x) => !removedSet.has(x.peer_id)),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    if (command === "peers" && positionals[0] === "release-aliases") {
+      const extraArgs = positionals.slice(1);
+      if (process.argv.some((t) => t.startsWith("--yes="))) {
+        throw new Error("--yes 不带值，直接写 --yes（--yes takes no value）");
+      }
+      if (typeof flags.yes === "string") {
+        extraArgs.push(flags.yes);
+        flags.yes = true;
+      }
+      const allowedFlags = ["archived", "gone", "agent", "include-auto", "yes"];
+      const unknownFlags = Object.keys(flags).filter((k) => !allowedFlags.includes(k));
+      if (unknownFlags.length > 0) {
+        throw new Error(
+          `peers release-aliases 不认识这些参数：${unknownFlags.map((k) => `--${k}`).join(", ")}（Unknown flag(s) for peers release-aliases; allowed: ${allowedFlags.map((k) => `--${k}`).join(", ")}）`,
+        );
+      }
+      if (flags.agent === true) {
+        throw new Error("缺少值: --agent 后面必须跟一个值（Missing value for --agent）");
+      }
+      for (const k of ["archived", "gone", "include-auto"]) {
+        if (typeof flags[k] === "string" || process.argv.some((t) => t.startsWith(`--${k}=`))) {
+          throw new Error(`--${k} 不带值（--${k} takes no value）`);
+        }
+      }
+      if (typeof flags.agent === "string" && !isAgentKind(flags.agent)) {
+        throw new Error(`--agent 不认识 "${flags.agent}"（Unknown agent kind）`);
+      }
+      if (extraArgs.length > 0) {
+        throw new Error(
+          `peers release-aliases 不接受位置参数：${extraArgs.join(" ")}（Unexpected argument(s)）`,
+        );
+      }
+
+      const agentFilter =
+        typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined;
+      if (!agentFilter || agentFilter === "antigravity") {
+        relay.syncAntigravityArchiveStates();
+      }
+      const requestedStatuses = (["archived", "gone"] as const).filter((k) => flags[k] === true);
+      const statuses: Array<"archived" | "gone"> =
+        requestedStatuses.length > 0 ? [...requestedStatuses] : ["archived", "gone"];
+      const includeAuto = flags["include-auto"] === true;
+      const apply = flags.yes === true;
+
+      const candidates = relay.store.listAliasReleaseCandidates({
+        statuses,
+        agentKind: agentFilter,
+        includeAuto,
+      });
+      const listing = candidates.map((c) => ({
+        peer_id: c.peer.peer_id,
+        agent_kind: c.peer.agent_kind,
+        project_name: c.peer.project_name,
+        status: c.peer.status,
+        last_seen_at: c.peer.last_seen_at,
+        from_alias: c.from_alias,
+        from_qualified_alias: c.from_qualified_alias,
+        to_alias: c.to_alias,
+        to_qualified_alias: c.to_qualified_alias,
+      }));
+
+      if (!apply) {
+        console.log(
+          JSON.stringify(
+            {
+              mode: "preview",
+              note: "只是预览，什么都没改。加 --yes 才会执行（执行前自动备份数据库）。",
+              statuses,
+              include_auto: includeAuto,
+              count: listing.length,
+              peers: listing,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+
+      if (listing.length === 0) {
+        console.log(
+          JSON.stringify(
+            {
+              mode: "applied",
+              released: 0,
+              peers: [],
+              skipped: [],
+              note: "没有要释放别名的 peer，没有备份也没有改动。",
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backup = path.join(
+        getNuntiaHome(),
+        "backups",
+        `nuntia-before-peers-release-aliases-${stamp}.db`,
+      );
+      relay.store.backupTo(backup);
+      const result = relay.store.releaseInactiveAliases(
+        listing.map((x) => x.peer_id),
+        { statuses, includeAuto },
+      );
+      console.log(
+        JSON.stringify(
+          {
+            mode: "applied",
+            backup,
+            released: result.released,
+            peers: result.peers,
+            skipped: result.skipped,
           },
           null,
           2,

@@ -179,6 +179,45 @@ function defaultAliasBase(agentKind: AgentKind): string {
   return agentKind;
 }
 
+const ARCHIVE_SUFFIX_RE = /-archive(?:-\d+)?$/i;
+
+export function isInactivePeerStatus(status: unknown): status is "archived" | "gone" {
+  return status === "archived" || status === "gone";
+}
+
+export function isArchiveSuffixedAlias(alias: string): boolean {
+  return ARCHIVE_SUFFIX_RE.test(alias.trim());
+}
+
+export function isDefaultAutoAlias(alias: string, agentKind: AgentKind): boolean {
+  const base = defaultAliasBase(agentKind);
+  return new RegExp(`^${base}-\\d+$`, "i").test(alias.trim());
+}
+
+export function stripArchiveSuffix(alias: string): string {
+  const stripped = alias.replace(ARCHIVE_SUFFIX_RE, "");
+  return stripped.length > 0 ? stripped : alias;
+}
+
+export interface AliasReleaseCandidate {
+  peer: Peer;
+  from_alias: string;
+  from_qualified_alias: string;
+  to_alias: string;
+  to_qualified_alias: string;
+}
+
+export interface ReleasedPeerAlias {
+  peer_id: string;
+  agent_kind: AgentKind;
+  project_name: string;
+  status: "archived" | "gone";
+  from_alias: string;
+  from_qualified_alias: string;
+  to_alias: string;
+  to_qualified_alias: string;
+}
+
 function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -721,6 +760,129 @@ export class NuntiaStore {
   }
 
   /**
+   * 为需要让出别名的非活跃 peer 分配 `<stem>-archive` / `<stem>-archive-<N>`。
+   * 自动遵循 `agent_scoped_aliases` 闸门（经由 `findAliasHolder`），
+   * 并避开 `forbiddenAliasLower`（例如调用方显式请求的别名）与 `reservedLower`（批量预览已预占集合）。
+   */
+  private allocateArchiveAliasInProject(
+    projectName: string,
+    agentKind: AgentKind,
+    currentAlias: string,
+    excludePeerId?: string,
+    forbiddenAliasLower?: string,
+    reservedLower?: Set<string>,
+  ): string {
+    const stem = sanitizeSegment(stripArchiveSuffix(currentAlias));
+    const projectLower = projectName.toLowerCase();
+    const isFree = (candidate: string): boolean => {
+      const candidateLower = candidate.toLowerCase();
+      if (forbiddenAliasLower && candidateLower === forbiddenAliasLower) return false;
+      if (reservedLower?.has(candidateLower)) return false;
+      return !this.findAliasHolder(projectLower, agentKind, candidateLower, excludePeerId);
+    };
+
+    const first = sanitizeSegment(`${stem}-archive`);
+    if (isFree(first)) return first;
+
+    let suffix = 2;
+    while (true) {
+      const candidate = sanitizeSegment(`${stem}-archive-${suffix}`);
+      if (isFree(candidate)) return candidate;
+      suffix += 1;
+    }
+  }
+
+  /**
+   * 抽取 `upsertPeerUnlocked` 中解析 `(workspacePath, cwd, projectName, requestedAlias)` 的纯逻辑，
+   * 供 `upsertPeerUnlocked` 与只读冲突查询 `findAliasConflictForInput` 共用。
+   */
+  private resolveProjectAndRequestedAlias(
+    input: UpsertPeerInput,
+    existing: Peer | null,
+  ): {
+    workspacePath: string | null;
+    cwd: string | null;
+    projectName: string;
+    requestedAlias: string | undefined;
+  } {
+    const workspacePath =
+      input.workspace_path !== undefined
+        ? input.workspace_path
+        : (existing?.workspace_path ?? null);
+    const cwd = input.cwd !== undefined ? input.cwd : (existing?.cwd ?? null);
+
+    // Determine project_name: explicit input > derived from new workspace/cwd > existing project_name > derived
+    let projectName: string;
+    if (input.project_name !== undefined && input.project_name.trim().length > 0) {
+      projectName = deriveProjectName(workspacePath, cwd, input.project_name);
+    } else if (existing && existing.project_name && existing.project_name !== "global") {
+      projectName = existing.project_name;
+    } else {
+      projectName = deriveProjectName(workspacePath, cwd, null);
+    }
+
+    // If user passed "Project/alias" (or "agent:Project/alias") into alias, split cleanly!
+    let requestedAlias = input.alias?.trim();
+    const addressed =
+      requestedAlias && !input.alias_literal ? parseAgentAddress(requestedAlias) : null;
+    if (addressed) {
+      if (addressed.agent_kind !== input.agent_kind) {
+        throw new Error(
+          `Alias "${requestedAlias}" names agent "${addressed.agent_kind}", but this peer is "${input.agent_kind}". Pass a plain alias or "${input.agent_kind}:<project>/<alias>".`,
+        );
+      }
+      if (!input.project_name) {
+        projectName = deriveProjectName(workspacePath, cwd, addressed.project);
+      }
+      requestedAlias = addressed.alias;
+    } else if (requestedAlias && !input.alias_literal && requestedAlias.includes("/")) {
+      const stripped = requestedAlias.replace(/^@+/, "");
+      const slashIdx = stripped.indexOf("/");
+      const maybeProject = stripped.slice(0, slashIdx).trim();
+      const maybeAlias = stripped.slice(slashIdx + 1).trim();
+      if (maybeProject && maybeAlias) {
+        if (!input.project_name) {
+          projectName = deriveProjectName(workspacePath, cwd, maybeProject);
+        }
+        requestedAlias = maybeAlias;
+      }
+    }
+
+    return { workspacePath, cwd, projectName, requestedAlias };
+  }
+
+  /**
+   * 只读查询：如果这次 `upsertPeer(input)` 显式请求的别名在目标项目内已有其他占用方，返回该占用方 peer；
+   * 若输入含非法/不匹配地址、无显式 `alias` 或无冲突，返回 `null`。
+   */
+  findAliasConflictForInput(input: UpsertPeerInput): Peer | null {
+    if (!isAgentKind(input.agent_kind)) return null;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(input.native_id) || input.native_id.includes("/")) {
+      return null;
+    }
+    if (!input.alias?.trim()) return null;
+
+    const peerId = canonicalPeerId(input.agent_kind, input.native_id);
+    const existing = this.getPeerById(peerId);
+    let resolved: ReturnType<NuntiaStore["resolveProjectAndRequestedAlias"]>;
+    try {
+      resolved = this.resolveProjectAndRequestedAlias(input, existing);
+    } catch {
+      return null;
+    }
+    if (!resolved.requestedAlias || resolved.requestedAlias.length === 0) return null;
+    const cleanRequested = sanitizeSegment(resolved.requestedAlias);
+    const conflict = this.findAliasHolder(
+      resolved.projectName.toLowerCase(),
+      input.agent_kind,
+      cleanRequested.toLowerCase(),
+      peerId,
+    );
+    return conflict ? this.rowToPeer(conflict) : null;
+  }
+
+  /**
    * 登记或更新 peer。选别名（findAliasHolder / 自动编号）和写入放在同一个 BEGIN IMMEDIATE 里：
    * 多个进程并发自动编号时，后来的会等前一个提交后再读，不会选到同一个别名后撞上 UNIQUE。
    * 已经在事务里（调用方自己开了事务）就直接执行。
@@ -773,49 +935,8 @@ export class NuntiaStore {
         ? existing.last_seen_at
         : reportedSeen;
 
-    const workspacePath =
-      input.workspace_path !== undefined
-        ? input.workspace_path
-        : (existing?.workspace_path ?? null);
-    const cwd = input.cwd !== undefined ? input.cwd : (existing?.cwd ?? null);
-
-    // Determine project_name: explicit input > derived from new workspace/cwd > existing project_name > derived
-    let projectName: string;
-    if (input.project_name !== undefined && input.project_name.trim().length > 0) {
-      projectName = deriveProjectName(workspacePath, cwd, input.project_name);
-    } else if (existing && existing.project_name && existing.project_name !== "global") {
-      projectName = existing.project_name;
-    } else {
-      projectName = deriveProjectName(workspacePath, cwd, null);
-    }
-
-    // If user passed "Project/alias" (or "agent:Project/alias") into alias, split cleanly!
-    let requestedAlias = input.alias?.trim();
-    const addressed =
-      requestedAlias && !input.alias_literal ? parseAgentAddress(requestedAlias) : null;
-    if (addressed) {
-      if (addressed.agent_kind !== input.agent_kind) {
-        throw new Error(
-          `Alias "${requestedAlias}" names agent "${addressed.agent_kind}", but this peer is "${input.agent_kind}". Pass a plain alias or "${input.agent_kind}:<project>/<alias>".`,
-        );
-      }
-      if (!input.project_name) {
-        projectName = deriveProjectName(workspacePath, cwd, addressed.project);
-      }
-      requestedAlias = addressed.alias;
-    } else if (requestedAlias && !input.alias_literal && requestedAlias.includes("/")) {
-      const stripped = requestedAlias.replace(/^@+/, "");
-      const slashIdx = stripped.indexOf("/");
-      const maybeProject = stripped.slice(0, slashIdx).trim();
-      const maybeAlias = stripped.slice(slashIdx + 1).trim();
-      if (maybeProject && maybeAlias) {
-        if (!input.project_name) {
-          projectName = deriveProjectName(workspacePath, cwd, maybeProject);
-        }
-        requestedAlias = maybeAlias;
-      }
-    }
-
+    const { workspacePath, cwd, projectName, requestedAlias } =
+      this.resolveProjectAndRequestedAlias(input, existing);
     const projectLower = projectName.toLowerCase();
 
     let resolvedAlias: string;
@@ -828,9 +949,23 @@ export class NuntiaStore {
         peerId,
       );
       if (conflict) {
-        throw new Error(
-          `Alias "@${formatQualifiedAlias(projectName, cleanRequested, input.agent_kind)}" is already taken in project "${projectName}" by ${String(conflict.agent_kind)} peer "${String(conflict.peer_id)}". Choose another alias.`,
-        );
+        if (isInactivePeerStatus(conflict.status)) {
+          const conflictPeerId = String(conflict.peer_id);
+          const releasedAlias = this.allocateArchiveAliasInProject(
+            String(conflict.project_name),
+            String(conflict.agent_kind) as AgentKind,
+            String(conflict.alias),
+            conflictPeerId,
+            cleanRequested.toLowerCase(),
+          );
+          this.db
+            .prepare(`UPDATE peers SET alias = ?, alias_lower = ? WHERE peer_id = ?`)
+            .run(releasedAlias, releasedAlias.toLowerCase(), conflictPeerId);
+        } else {
+          throw new Error(
+            `Alias "@${formatQualifiedAlias(projectName, cleanRequested, input.agent_kind)}" is already taken in project "${projectName}" by ${String(conflict.agent_kind)} peer "${String(conflict.peer_id)}". Choose another alias.`,
+          );
+        }
       }
       resolvedAlias = cleanRequested;
     } else if (existing) {
@@ -1075,6 +1210,153 @@ export class NuntiaStore {
     return { removed, failed_messages: failed, removed_ids: removedIds };
   }
 
+  /**
+   * 预览需要释放别名的非活跃（archived / gone）peer。只读，不修改数据库。
+   * 默认跳过已带 `-archive` 后缀的别名和默认自动别名（`agy-N` / `claude-N` / `codex-N`）。
+   */
+  listAliasReleaseCandidates(opts?: {
+    statuses?: Array<"archived" | "gone">;
+    agentKind?: AgentKind;
+    includeAuto?: boolean;
+  }): AliasReleaseCandidate[] {
+    const statuses: Array<"archived" | "gone"> =
+      opts?.statuses && opts.statuses.length > 0 ? opts.statuses : ["archived", "gone"];
+    const clauses: string[] = [`status IN (${statuses.map(() => "?").join(", ")})`];
+    const args: string[] = [...statuses];
+    if (opts?.agentKind) {
+      clauses.push(`agent_kind = ?`);
+      args.push(opts.agentKind);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM peers WHERE ${clauses.join(" AND ")} ORDER BY project_lower ASC, agent_kind ASC, alias_lower ASC, peer_id ASC`,
+      )
+      .all(...args) as Record<string, unknown>[];
+
+    const agentScoped = this.isAgentScopedAliasesEnabled();
+    const reservedByScope = new Map<string, Set<string>>();
+    const candidates: AliasReleaseCandidate[] = [];
+
+    for (const row of rows) {
+      const peer = this.rowToPeer(row);
+      if (isArchiveSuffixedAlias(peer.alias)) continue;
+      if (!opts?.includeAuto && isDefaultAutoAlias(peer.alias, peer.agent_kind)) continue;
+
+      const scopeKey = agentScoped
+        ? `${peer.project_name.toLowerCase()}\0${peer.agent_kind}`
+        : peer.project_name.toLowerCase();
+      let reserved = reservedByScope.get(scopeKey);
+      if (!reserved) {
+        reserved = new Set<string>();
+        reservedByScope.set(scopeKey, reserved);
+      }
+
+      const toAlias = this.allocateArchiveAliasInProject(
+        peer.project_name,
+        peer.agent_kind,
+        peer.alias,
+        peer.peer_id,
+        undefined,
+        reserved,
+      );
+      reserved.add(toAlias.toLowerCase());
+
+      candidates.push({
+        peer,
+        from_alias: peer.alias,
+        from_qualified_alias: peer.qualified_alias,
+        to_alias: toAlias,
+        to_qualified_alias: formatQualifiedAlias(peer.project_name, toAlias, peer.agent_kind),
+      });
+    }
+
+    return candidates;
+  }
+
+  /**
+   * 批量释放非活跃 peer 的别名（改名为 `<stem>-archive` / `<stem>-archive-<N>`）。
+   * 仅更新 `alias` 和 `alias_lower`，绝不修改 `peer_id`、`status`、`last_seen_at` 或历史消息/线程。
+   * 在单个 `BEGIN IMMEDIATE` 事务内逐条重查，跳过已不存在、已恢复活跃、已带归档后缀或不符合过滤条件的条目。
+   */
+  releaseInactiveAliases(
+    peerIds: string[],
+    opts?: { statuses?: Array<"archived" | "gone">; includeAuto?: boolean },
+  ): { released: number; peers: ReleasedPeerAlias[]; skipped: string[] } {
+    if (peerIds.length === 0) return { released: 0, peers: [], skipped: [] };
+    const allowedStatuses = new Set<string>(
+      opts?.statuses && opts.statuses.length > 0 ? opts.statuses : ["archived", "gone"],
+    );
+    const updateAlias = this.db.prepare(
+      `UPDATE peers SET alias = ?, alias_lower = ? WHERE peer_id = ?`,
+    );
+    const releasedPeers: ReleasedPeerAlias[] = [];
+    const skipped: string[] = [];
+
+    const runBody = (): void => {
+      for (const id of peerIds) {
+        const peer = this.getPeerById(id);
+        if (!peer) {
+          skipped.push(id);
+          continue;
+        }
+        if (!isInactivePeerStatus(peer.status) || !allowedStatuses.has(peer.status)) {
+          skipped.push(id);
+          continue;
+        }
+        if (isArchiveSuffixedAlias(peer.alias)) {
+          skipped.push(id);
+          continue;
+        }
+        if (!opts?.includeAuto && isDefaultAutoAlias(peer.alias, peer.agent_kind)) {
+          skipped.push(id);
+          continue;
+        }
+        const toAlias = this.allocateArchiveAliasInProject(
+          peer.project_name,
+          peer.agent_kind,
+          peer.alias,
+          peer.peer_id,
+        );
+        updateAlias.run(toAlias, toAlias.toLowerCase(), peer.peer_id);
+        releasedPeers.push({
+          peer_id: peer.peer_id,
+          agent_kind: peer.agent_kind,
+          project_name: peer.project_name,
+          status: peer.status,
+          from_alias: peer.alias,
+          from_qualified_alias: peer.qualified_alias,
+          to_alias: toAlias,
+          to_qualified_alias: formatQualifiedAlias(peer.project_name, toAlias, peer.agent_kind),
+        });
+      }
+    };
+
+    if (this.db.isTransaction) {
+      runBody();
+    } else {
+      this.db.exec("BEGIN IMMEDIATE;");
+      try {
+        runBody();
+        this.db.exec("COMMIT;");
+      } catch (err) {
+        if (this.db.isTransaction) {
+          try {
+            this.db.exec("ROLLBACK;");
+          } catch {
+            // 已自动回滚
+          }
+        }
+        throw err;
+      }
+    }
+
+    return {
+      released: releasedPeers.length,
+      peers: releasedPeers,
+      skipped,
+    };
+  }
+
   /** 把整个库备份成一个独立文件（VACUUM INTO，WAL 模式下也是一致的快照）。 */
   backupTo(filePath: string): void {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -1146,11 +1428,11 @@ export class NuntiaStore {
       );
       if (exactPeer) return exactPeer;
 
-      // Unique prefix match within that project and agent
+      // Unique prefix match within that project and agent (exclude archived/gone peers)
       if (alias.length >= 2) {
         const prefixRows = this.db
           .prepare(
-            `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
+            `SELECT * FROM peers WHERE project_lower = ? AND agent_kind = ? AND alias_lower LIKE ? ESCAPE '\\' AND status NOT IN ('archived', 'gone') ORDER BY last_seen_at DESC`,
           )
           .all(proj, addressed.agent_kind, `${escapeLike(alias)}%`) as Record<string, unknown>[];
         const prefixPeer = pickUnique(
@@ -1186,11 +1468,11 @@ export class NuntiaStore {
         );
         if (exactPeer) return exactPeer;
 
-        // Unique prefix match within that project
+        // Unique prefix match within that project (exclude archived/gone peers)
         if (alias.length >= 2) {
           const scopedPrefix = this.db
             .prepare(
-              `SELECT * FROM peers WHERE project_lower = ? AND alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
+              `SELECT * FROM peers WHERE project_lower = ? AND alias_lower LIKE ? ESCAPE '\\' AND status NOT IN ('archived', 'gone') ORDER BY last_seen_at DESC`,
             )
             .all(proj, `${escapeLike(alias)}%`) as Record<string, unknown>[];
           const prefixPeer = pickUnique(
@@ -1229,11 +1511,11 @@ export class NuntiaStore {
       );
     }
 
-    // 6. Unique prefix match on native_id or alias (minimum 4 chars)
+    // 6. Unique prefix match on native_id or active alias (minimum 4 chars)
     if (stripped.length >= 4) {
       const prefixAll = this.db
         .prepare(
-          `SELECT * FROM peers WHERE native_id LIKE ? ESCAPE '\\' OR alias_lower LIKE ? ESCAPE '\\' ORDER BY last_seen_at DESC`,
+          `SELECT * FROM peers WHERE native_id LIKE ? ESCAPE '\\' OR (alias_lower LIKE ? ESCAPE '\\' AND status NOT IN ('archived', 'gone')) ORDER BY last_seen_at DESC`,
         )
         .all(`${escapeLike(stripped)}%`, `${escapeLike(stripped.toLowerCase())}%`) as Record<string, unknown>[];
       if (prefixAll.length === 1) return this.rowToPeer(prefixAll[0]);
