@@ -317,8 +317,13 @@ async function main() {
         .optional()
         .default(true)
         .describe("Also return spawnable_projects (default true). Pass false when you only need the peers, to keep the result small."),
+      include_archived: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("Also list sessions whose Antigravity conversation is archived (status 'archived') or no longer exists (status 'gone'). Hidden by default."),
     },
-    async ({ agent_kind, project, workspace_contains, query, limit, include_projects }) => {
+    async ({ agent_kind, project, workspace_contains, query, limit, include_projects, include_archived }) => {
       try {
         if (!agent_kind || agent_kind === "codex") {
           relay.syncCodexPeers({ limit: 30, maxAgeHours: 168 });
@@ -326,7 +331,12 @@ async function main() {
         if (!agent_kind || agent_kind === "claude") {
           relay.syncClaudePeers({ limit: 30, maxAgeHours: 168 });
         }
+        if (!agent_kind || agent_kind === "antigravity") {
+          // 只读 agy 本机数据，把已归档 / 已不存在的对话对应的登记标出来（默认不列）
+          relay.syncAntigravityArchiveStates();
+        }
         const peers = relay.store.listPeers({
+          exclude_statuses: include_archived ? undefined : ["archived", "gone"],
           agent_kind: agent_kind as AgentKind | undefined,
           project,
           workspace_contains,

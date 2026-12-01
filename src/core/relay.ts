@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AntigravityAdapter } from "../adapters/antigravity.js";
+import {
+  AntigravityAdapter,
+  readAntigravityConversationState,
+  type AntigravityConversationState,
+} from "../adapters/antigravity.js";
 import {
   discoverClaudeSessions,
   resolveClaudePermissionMode,
@@ -65,6 +69,7 @@ import {
   type PushResult,
   HEADLESS_DEFERRED_PREFIX,
   HEADLESS_SKIPPED_PREFIX,
+  TARGET_INACTIVE_PREFIX,
   HEADLESS_DEFERRED_REASON,
 } from "./types.js";
 
@@ -72,6 +77,8 @@ export interface RelayOptions {
   store?: NuntiaStore;
   adapters?: AdapterRegistry;
   maxThreadHops?: number;
+  /** 读 Antigravity 对话状态（archived / gone / active）；默认只读本机数据。测试里换成假的。 */
+  antigravityStateReader?: (nativeId: string) => AntigravityConversationState | null;
 }
 
 /** delivering 的认领租期：超过这个时间还没收尾，下一次 flush 会把它回收成 queued。 */
@@ -141,7 +148,15 @@ export class NuntiaRelay {
   // Per-peer serialization queue (inspired by Codex App Server per-thread serialization)
   private readonly peerQueues = new Map<string, Promise<unknown>>();
 
+  /** 读 agy 对话状态的函数（测试里可以换掉）。默认只读本机 ~/.gemini/antigravity。 */
+  readonly antigravityStateReader: (nativeId: string) => AntigravityConversationState | null;
+
   constructor(options?: RelayOptions) {
+    // 默认只在用默认库（MCP / CLI 的生产路径）时读本机 agy 数据；调用方自己传了 store（测试、嵌入）时
+    // 默认“未知”，不去碰真实的 ~/.gemini，也不会把假的会话 id 判成 gone
+    this.antigravityStateReader =
+      options?.antigravityStateReader ??
+      (options?.store ? () => null : (id) => readAntigravityConversationState(id));
     this.store = options?.store ?? new NuntiaStore();
     this.adapters = options?.adapters ?? new AdapterRegistry();
     this.maxThreadHops = options?.maxThreadHops ?? DEFAULT_MAX_THREAD_HOPS;
@@ -393,6 +408,30 @@ export class NuntiaRelay {
       last_seen_at: message.created_at,
       metadata: {},
     };
+
+    // 目标是已归档 / 已不存在的 Antigravity 对话：只入队，不推送（推了会把归档的对话叫起来跑）
+    if (toPeer.agent_kind === "antigravity") {
+      const state = this.antigravityStateReader(toPeer.native_id);
+      if (state === "archived" || state === "gone") {
+        this.store.setPeerStatus(toPeer.peer_id, state);
+        const why =
+          state === "archived"
+            ? "the target Antigravity conversation is archived"
+            : "the target Antigravity conversation no longer exists";
+        const msg = `Not pushed: ${why}. The message stays queued in the mailbox; it is picked up if the conversation is restored.`;
+        this.store.markQueuedSkipped(message.msg_id, `${TARGET_INACTIVE_PREFIX}${msg}`);
+        this.store.appendDeliveryLog(message.msg_id, "mailbox", "queued", msg);
+        return {
+          message: this.store.getMessageById(message.msg_id)!,
+          from_peer: sender,
+          to_peer: { ...toPeer, status: state },
+          push_attempted: false,
+          push_succeeded: false,
+          delivery_channel: "mailbox",
+          warning: msg,
+        };
+      }
+    }
 
     const adapter = this.adapters.get(toPeer.agent_kind);
     let pushable = false;
@@ -801,6 +840,32 @@ export class NuntiaRelay {
    * Inspects registered Antigravity peers via `agentapi get-conversation-metadata`
    * to automatically cache `project_name <-> projectId` mappings for `nuntia_spawn`.
    */
+  /**
+   * 把 antigravity 登记的 status 和 agy 本机的对话状态对齐（只读 agy 的数据）：
+   * 已归档 → archived，对话文件不在 → gone；之前是 archived/gone、现在又在用 → idle，
+   * 并清掉发给它、还在排队的消息上的“目标不活跃”标记，让 flush 重新推送。别名和 last_seen_at 都不动。
+   * 读不出状态（目录不在、格式读不懂）的一律不改。
+   */
+  syncAntigravityArchiveStates(): { archived: number; gone: number; restored: number } {
+    const counts = { archived: 0, gone: 0, restored: 0 };
+    for (const peer of this.store.listPeers({ agent_kind: "antigravity", unlimited: true })) {
+      const state = this.antigravityStateReader(peer.native_id);
+      if (state === null) continue;
+      if (state === "archived" || state === "gone") {
+        if (this.store.setPeerStatus(peer.peer_id, state)) counts[state] += 1;
+      } else {
+        if (peer.status === "archived" || peer.status === "gone") {
+          this.store.setPeerStatus(peer.peer_id, "idle");
+          counts.restored += 1;
+        }
+        // 对话在用：不管登记的 status 是不是已经被 hook 改回 active，都清掉旧的“目标不活跃”标记，
+        // 让之前没推的排队消息重新交给 flush
+        this.store.clearSkipMarks(peer.peer_id, TARGET_INACTIVE_PREFIX);
+      }
+    }
+    return counts;
+  }
+
   async syncAntigravityProjects(): Promise<ProjectRecord[]> {
     const adapter = this.adapters.get("antigravity");
     if (!adapter?.inspectPeer || !adapter.canSpawn || !(await adapter.canSpawn())) {

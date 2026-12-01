@@ -8,8 +8,11 @@ export * from "./relay.js";
 export * from "./validate.js";
 export {
   AntigravityAdapter,
+  readAntigravityConversationState,
   resolveAgentApiCommand,
+  resolveAntigravityDataDir,
   type AgentApiInvocation,
+  type AntigravityConversationState,
 } from "../adapters/antigravity.js";
 export {
   buildClaudeResumeArgs,

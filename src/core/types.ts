@@ -58,7 +58,14 @@ export function isClaudePermissionMode(
   return (CLAUDE_PERMISSION_MODES as readonly string[]).includes(value);
 }
 
-export type PeerStatus = "active" | "idle" | "offline";
+/**
+ * archived：对应的 Antigravity 对话被用户归档了；gone：对应的对话文件已经不在了。
+ * 这两种由同步时只读扫描 agy 的数据得出，list_peers 默认隐藏，发给它们的消息只入队不推送。
+ */
+export type PeerStatus = "active" | "idle" | "offline" | "archived" | "gone";
+
+/** 发给已归档 / 已不存在的 Antigravity 对话、因此没有推送的消息，last_error 的前缀。flush 一律跳过，等对话恢复后由 hook 取走。 */
+export const TARGET_INACTIVE_PREFIX = "target-inactive: ";
 
 export type DeliveryMode = "wake" | "queue" | "interrupt";
 

@@ -12,6 +12,7 @@ import {
   HEADLESS_DEFERRED_PREFIX,
   HEADLESS_SKIPPED_PREFIX,
   LEGACY_HEADLESS_DEFERRED_PREFIX,
+  TARGET_INACTIVE_PREFIX,
   isAgentKind,
   isClaudePermissionMode,
   isReasoningEffort,
@@ -966,9 +967,23 @@ export class NuntiaStore {
    * 不看 status：新登记的 peer 默认就是 active，很久不活动的会话 status 也不会自己变，只按时间判断。
    * pending 是发给它、还没投出去（queued / delivering）的消息条数，删掉 peer 时这些消息会被标成 failed。
    */
-  listPruneCandidates(params: { before: string; agentKind?: AgentKind }): Array<{ peer: Peer; pending: number }> {
-    const clauses = [`last_seen_at < ?`];
-    const args: string[] = [params.before];
+  listPruneCandidates(params: {
+    before?: string;
+    agentKind?: AgentKind;
+    /** 只要这些状态的 peer（比如 archived、gone）；和 before 同时给时两个条件都要满足 */
+    statuses?: PeerStatus[];
+  }): Array<{ peer: Peer; pending: number }> {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (params.before) {
+      clauses.push(`last_seen_at < ?`);
+      args.push(params.before);
+    }
+    if (params.statuses && params.statuses.length > 0) {
+      clauses.push(`status IN (${params.statuses.map(() => "?").join(", ")})`);
+      args.push(...params.statuses);
+    }
+    if (clauses.length === 0) throw new Error("listPruneCandidates: need before or statuses");
     if (params.agentKind) {
       clauses.push(`agent_kind = ?`);
       args.push(params.agentKind);
@@ -980,6 +995,25 @@ export class NuntiaStore {
       const peer = this.rowToPeer(r);
       return { peer, pending: this.countPendingFor(peer.peer_id) };
     });
+  }
+
+  /** 只改 status，不动 last_seen_at（归档同步用：同步不代表会话在活动）。返回是否真的改了。 */
+  setPeerStatus(peerId: string, status: PeerStatus): boolean {
+    return Number(this.db.prepare(`UPDATE peers SET status = ? WHERE peer_id = ? AND status <> ?`).run(status, peerId, status).changes) > 0;
+  }
+
+  /** 给一条仍是 queued 的消息写上 last_error（不改状态），用于“目标不活跃、没推送”的标记。 */
+  markQueuedSkipped(msgId: string, reason: string): void {
+    this.db.prepare(`UPDATE messages SET last_error = ? WHERE msg_id = ? AND status = 'queued'`).run(reason, msgId);
+  }
+
+  /** 对话恢复后，清掉发给它、还在排队的消息上的某个跳过标记，让 flush 重新推送。返回清掉的条数。 */
+  clearSkipMarks(peerId: string, prefix: string): number {
+    return Number(
+      this.db
+        .prepare(`UPDATE messages SET last_error = NULL WHERE to_peer_id = ? AND status = 'queued' AND last_error LIKE ?`)
+        .run(peerId, `${prefix}%`).changes,
+    );
   }
 
   /** 发给这个 peer、还没投出去（queued / delivering）的消息条数。 */
@@ -1216,9 +1250,15 @@ export class NuntiaStore {
     unlimited?: boolean;
     /** query 只搜项目、别名、role、summary、peer_id，不搜可能含用户输入的 topic、last_user_input */
     public_fields_only?: boolean;
+    /** 不列这些状态的 peer（list_peers 默认不列 archived、gone） */
+    exclude_statuses?: PeerStatus[];
   }): Peer[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
+    if (filter?.exclude_statuses && filter.exclude_statuses.length > 0) {
+      clauses.push(`status NOT IN (${filter.exclude_statuses.map(() => "?").join(", ")})`);
+      params.push(...filter.exclude_statuses);
+    }
 
     if (filter?.agent_kind) {
       clauses.push(`agent_kind = ?`);
@@ -1465,9 +1505,10 @@ export class NuntiaStore {
       `p.agent_kind <> 't3code'`,
     ];
     const params: (string | number)[] = [];
-    // 工作目录不可用而没恢复的消息：重试也不会成功，不管开关一律跳过，等 hook 取走
-    clauses.push(`(m.last_error IS NULL OR m.last_error NOT LIKE ?)`);
-    params.push(`${HEADLESS_SKIPPED_PREFIX}%`);
+    // 工作目录不可用而没恢复的消息、发给已归档 / 已不存在的 agy 对话的消息：重试也不会成功，
+    // 不管开关一律跳过，等 hook 取走（agy 对话恢复后，同步会清掉标记，再交给 flush）
+    clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);
+    params.push(`${HEADLESS_SKIPPED_PREFIX}%`, `${TARGET_INACTIVE_PREFIX}%`);
     if (options?.excludeHeadlessDeferred) {
       // 没有恢复已退出会话而推迟的消息：等 hook 取走，不再推送（新旧两种前缀都认）
       clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);

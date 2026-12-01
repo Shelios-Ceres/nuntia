@@ -116,7 +116,7 @@ function printHelp(): void {
 
 Usage:
   nuntia peers [--agent antigravity] [--project name] [--query text]
-  nuntia peers prune [--older-than 14d] [--agent claude] [--yes]   (preview unless --yes; backs up the db first)
+  nuntia peers prune [--older-than 14d] [--archived] [--gone] [--agent claude] [--yes]   (preview unless --yes; backs up the db first)
   nuntia peers remove <peer_id|@address> [...] [--yes]           (preview unless --yes; backs up the db first)
   nuntia projects [--sync]
   nuntia register --session <id> [--agent antigravity] [--project name] [--alias name] [--topic text] [--role text]
@@ -428,7 +428,7 @@ async function main(): Promise<void> {
         extraArgs.push(flags.yes);
         flags.yes = true;
       }
-      const allowedFlags = sub === "prune" ? ["older-than", "agent", "yes"] : ["yes"];
+      const allowedFlags = sub === "prune" ? ["older-than", "agent", "archived", "gone", "yes"] : ["yes"];
       const unknownFlags = Object.keys(flags).filter((k) => !allowedFlags.includes(k));
       if (unknownFlags.length > 0) {
         throw new Error(
@@ -437,6 +437,9 @@ async function main(): Promise<void> {
       }
       for (const k of ["older-than", "agent"]) {
         if (flags[k] === true) throw new Error(`缺少值: --${k} 后面必须跟一个值（Missing value for --${k}）`);
+      }
+      for (const k of ["archived", "gone"]) {
+        if (typeof flags[k] === "string") throw new Error(`--${k} 不带值（--${k} takes no value）`);
       }
       if (typeof flags.agent === "string" && !isAgentKind(flags.agent)) {
         throw new Error(`--agent 不认识 "${flags.agent}"（Unknown agent kind）`);
@@ -448,14 +451,22 @@ async function main(): Promise<void> {
       let targets: Array<{ peer: Peer; pending: number }>;
       let cutoff: string | null = null;
       if (sub === "prune") {
-        const spec = typeof flags["older-than"] === "string" ? flags["older-than"] : "14d";
-        const m = /^(\d+)([dh])$/.exec(spec.trim());
-        if (!m) throw new Error(`--older-than 要写成 <数字>d 或 <数字>h，例如 14d（Invalid --older-than "${spec}"）`);
-        const ms = Number(m[1]) * (m[2] === "d" ? 86_400_000 : 3_600_000);
-        if (ms < 3_600_000) throw new Error("--older-than 至少 1h（--older-than must be at least 1h）");
-        cutoff = new Date(Date.now() - ms).toISOString();
+        // --archived / --gone：按 agy 对话状态挑（先只读同步一次）；没写 --older-than 时不看时间。
+        // 两个都不写时照旧按时间挑，默认 14d。
+        const statuses = (["archived", "gone"] as const).filter((k) => flags[k] === true);
+        if (statuses.length > 0) relay.syncAntigravityArchiveStates();
+        const spec =
+          typeof flags["older-than"] === "string" ? flags["older-than"] : statuses.length > 0 ? null : "14d";
+        if (spec !== null) {
+          const m = /^(\d+)([dh])$/.exec(spec.trim());
+          if (!m) throw new Error(`--older-than 要写成 <数字>d 或 <数字>h，例如 14d（Invalid --older-than "${spec}"）`);
+          const ms = Number(m[1]) * (m[2] === "d" ? 86_400_000 : 3_600_000);
+          if (ms < 3_600_000) throw new Error("--older-than 至少 1h（--older-than must be at least 1h）");
+          cutoff = new Date(Date.now() - ms).toISOString();
+        }
         targets = relay.store.listPruneCandidates({
-          before: cutoff,
+          before: cutoff ?? undefined,
+          statuses: statuses.length > 0 ? [...statuses] : undefined,
           agentKind: typeof flags.agent === "string" ? (flags.agent as AgentKind) : undefined,
         });
       } else {
@@ -532,6 +543,10 @@ async function main(): Promise<void> {
       }
       if (!agentFilter || agentFilter === "claude") {
         relay.syncClaudePeers({ limit: 30, maxAgeHours: 168 });
+      }
+      if (!agentFilter || agentFilter === "antigravity") {
+        // 本机管理命令照旧全部列出，只是把 archived / gone 状态标出来
+        relay.syncAntigravityArchiveStates();
       }
       const peers = relay.store.listPeers({
         agent_kind: agentFilter,

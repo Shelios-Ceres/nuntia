@@ -368,7 +368,7 @@ nuntia aliases agent-scoped off
 | Claude Code | `~/.claude/projects/*/<uuid>.jsonl`（会话记录） | 每个文件只读开头 32 KiB 和结尾 24 KiB，而且只看最近 7 天有改动的文件（或属于正在运行的会话）：工作目录、会话标题、第一条用户消息、模型。子 agent 的记录会跳过。 |
 | Codex | `~/.codex/state_5.sqlite`（表 `threads`） | 最近 7 天有更新、未归档、且不是子 agent 的线程：id、名称、标题、第一条用户消息、工作目录、模型、最后更新时间。 |
 | Codex | `~/.codex/queue_1.sqlite`（表 `queued_items`） | Nuntia 用 `codex queue` 排进去的消息是否还在等待。 |
-| Antigravity | 无 | Nuntia 不读 Antigravity 的任何数据文件。对话通过插件的 hook 自己登记。Nuntia 检查 `agentapi` 命令是否存在（见[要求](#要求)），并运行它来推送消息；`nuntia projects --sync` 和 `nuntia_spawn` 还会运行它，查询对话所属的项目 id 和工作区。 |
+| Antigravity | `~/.gemini/antigravity/conversations/<id>.db`（只看在不在）和 `~/.gemini/antigravity/annotations/<id>.pbtxt` | 只看已在 Nuntia 登记的对话：对话文件还在不在，annotations 文件里有没有字面上的 `archived:true`。这两个文件里的其他内容一概不读；目录不在或文件读不了时，一律当作没归档。目录跟随 `NUNTIA_GEMINI_HOME`。对话通过插件的 hook 自己登记。Nuntia 检查 `agentapi` 命令是否存在（见[要求](#要求)），并运行它来推送消息；`nuntia projects --sync` 和 `nuntia_spawn` 还会运行它，查询对话所属的项目 id 和工作区。 |
 
 这些文件会在你运行 `nuntia_list_peers`、`nuntia peers`、`nuntia sync-claude`、`nuntia sync-codex`、`nuntia projects --sync`、`nuntia doctor` 时被读取，`nuntia_spawn` 要解析项目名时也会读。Claude 的 hook 会读 `sessions/*.json`，判断要不要监听消息；向 Codex 投递消息时，Nuntia 会读 `queue_1.sqlite`。回看的时间窗口默认是 7 天；`nuntia projects --sync` 和 `nuntia_spawn` 查项目时是 14 天。这样找到的工作目录也会被记成已知项目，这会放宽 `nuntia_spawn` 允许开会话的范围（见[安全模型](#安全模型)）。
 
@@ -388,7 +388,7 @@ Codex 的两个文件名（包括数字 `5` 和 `1`）是写死在 Nuntia 里的
 | `nuntia install <host>` / `nuntia uninstall <host>` | 安装或移除某个宿主的集成。`<host>`：`claude`、`codex`、`antigravity`、`all`。 |
 | `nuntia doctor` | 以 JSON 输出安装和环境状态。 |
 | `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。遗留的 t3code 项目默认不列，传 `--agent t3code` 才显示。 |
-| `nuntia peers prune [--older-than 14d] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `<NUNTIA_HOME>/backups/`（默认 `~/.nuntia/backups/`）再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
+| `nuntia peers prune [--older-than 14d] [--archived] [--gone] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。加 `--archived` 和/或 `--gone` 时，改为挑对话已归档或已不存在的 Antigravity 登记，不看时间；同时写了 `--older-than` 时两个条件都要满足。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `<NUNTIA_HOME>/backups/`（默认 `~/.nuntia/backups/`）再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
 | `nuntia peers remove <peer_id\|@地址> [...] [--yes]` | 删除指定的会话登记（只认完整 peer_id 或精确地址）。预览、备份和消息处理同 `prune`。 |
 | `nuntia register` | 登记会话或设置别名。 |
 | `nuntia send`、`nuntia broadcast`、`nuntia reply` | 发消息、发给多个会话、回复消息。 |
@@ -406,7 +406,7 @@ MCP 服务（入口是 `dist/mcp-server.mjs`；安装器在 Claude 和 Codex 里
 |---|---|
 | `nuntia_whoami` | 显示调用方会话的身份。 |
 | `nuntia_register` | 登记会话，或设置别名、角色、主题。 |
-| `nuntia_list_peers` | 列出会话和可 spawn 的项目。`spawnable_projects` 不列遗留的 t3code 项目和目录已经不存在的项目；`native_project_id` 和 `workspace_path` 相同时不重复返回。传 `include_projects: false` 只返回会话。 |
+| `nuntia_list_peers` | 列出会话和可 spawn 的项目。`spawnable_projects` 不列遗留的 t3code 项目和目录已经不存在的项目；`native_project_id` 和 `workspace_path` 相同时不重复返回。传 `include_projects: false` 只返回会话。对应的 Antigravity 对话已归档（status 为 `archived`）或已不存在（status 为 `gone`）的会话默认不列，传 `include_archived: true` 才列出。 |
 | `nuntia_send` | 给一个会话发消息。 |
 | `nuntia_broadcast` | 给多个会话发消息。 |
 | `nuntia_spawn` | 在某个宿主里新开会话。 |

@@ -95,6 +95,42 @@ function canSendFull(inv: AgentApiInvocation, text: string): boolean {
   return !viaCmd(inv) && text.length <= MAX_DIRECT_FULL_ENVELOPE_CHARS;
 }
 
+/** Antigravity 的本机数据目录（对话、annotations 等）：<NUNTIA_GEMINI_HOME 或 ~/.gemini>/antigravity。 */
+export function resolveAntigravityDataDir(env: NodeJS.ProcessEnv = process.env): string {
+  // 只给“读归档状态”用的覆盖（测试把它指到不存在的目录，就不会去读真实的 agy 数据）
+  if (env.NUNTIA_ANTIGRAVITY_DATA_DIR?.trim()) return path.resolve(env.NUNTIA_ANTIGRAVITY_DATA_DIR.trim());
+  const gemini = env.NUNTIA_GEMINI_HOME?.trim() ? path.resolve(env.NUNTIA_GEMINI_HOME.trim()) : path.join(os.homedir(), ".gemini");
+  return path.join(gemini, "antigravity");
+}
+
+export type AntigravityConversationState = "active" | "archived" | "gone";
+
+/**
+ * 只读地判断一个 Antigravity 对话现在的状态：
+ * - conversations/<id>.db 不在 → gone；
+ * - annotations/<id>.pbtxt 里有字面上的 `archived:true` → archived；
+ * - 其他 → active。
+ * 数据目录不在、id 不像对话 id、读文件出错时返回 null（未知），调用方一律当作没归档、什么都不改。
+ * annotations 的格式没有公开文档，所以只认 `archived:true` 这一个字面值。
+ */
+export function readAntigravityConversationState(
+  nativeId: string,
+  dataDir: string = resolveAntigravityDataDir(),
+): AntigravityConversationState | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(nativeId)) return null;
+  try {
+    const convDir = path.join(dataDir, "conversations");
+    if (!fs.statSync(convDir).isDirectory()) return null;
+    if (!fs.existsSync(path.join(convDir, `${nativeId}.db`))) return "gone";
+    const ann = path.join(dataDir, "annotations", `${nativeId}.pbtxt`);
+    if (!fs.existsSync(ann)) return "active";
+    const text = fs.readFileSync(ann, "utf8");
+    return /(^|[\s{])archived:\s*true(?![A-Za-z0-9_])/.test(text) ? "archived" : "active";
+  } catch {
+    return null;
+  }
+}
+
 export function resolveAgentApiCommand(
   overrideCmd?: string,
   options?: {

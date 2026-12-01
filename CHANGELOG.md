@@ -76,6 +76,15 @@
 - **`nuntia_list_peers` 的输出精简了。** `spawnable_projects` 不再列遗留的 t3code 项目和目录已经不存在的项目；`native_project_id` 和 `workspace_path` 相同时不再重复返回；新增参数 `include_projects`（默认 true），传 false 只返回会话。CLI 的 `nuntia projects` 默认也不列 t3code 项目（`--agent t3code` 时仍显示）。遗留 t3code 项目的目录也不再算作可 spawn 的已知目录。
 - **没恢复已退出会话的推迟标记改名。** `last_error` 前缀从 `headless-resume-off: ` 改成 `headless-resume-deferred: `（开关关闭、审计写不进去，开关打开后会重试）和 `headless-resume-skipped: `（工作目录没有、不存在、是远程路径或受保护目录，flush 不再重试，只等 hook 取走）。库里已有的旧前缀照样识别。
 
+#### Antigravity 归档自动隐藏（2026-12-01）
+
+- **对话归档后，对应登记自动隐藏。** 列会话时，Nuntia 只读地看已登记的 Antigravity 对话：`~/.gemini/antigravity/annotations/<id>.pbtxt` 里有字面上的 `archived:true` 的，登记标成 `archived`；`conversations/<id>.db` 已经不在的，标成 `gone`。读不懂或读不到时一律当作没归档。
+- `nuntia_list_peers` 默认不列 `archived` 和 `gone` 的登记，新增参数 `include_archived`（默认 false）。本机的 `nuntia peers` 照旧全部列出，只是标出状态。
+- 发给 `archived` / `gone` 对话的消息只入队、不推送（推了会把归档的对话叫起来跑），返回里带警告；`last_error` 前缀为 `target-inactive: `，flush 一律跳过。
+- 在 Antigravity 里取消归档后，下一次同步（`nuntia_list_peers`、`nuntia peers`、`peers prune --archived/--gone`）把登记恢复成 idle，别名不变，并清掉那些排队消息的跳过标记，之后的 flush 会推送；对话恢复活动时插件 hook 也会照常取信。
+- `PeerStatus` 多了 `archived` 和 `gone` 两个值。
+- `nuntia peers prune` 新增 `--archived`、`--gone`。
+
 #### 安装（发布前准备）
 
 - **`NUNTIA_CLAUDE_REWAKE` 的含义反过来了**：以前设 `=1` 才装 asyncRewake，现在默认就装，设 `=0` 才不装。升级后 Claude 会多一个最长 260 秒的异步 `Stop` hook。
