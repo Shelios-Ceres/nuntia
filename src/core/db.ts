@@ -1007,6 +1007,15 @@ export class NuntiaStore {
     this.db.prepare(`UPDATE messages SET last_error = ? WHERE msg_id = ? AND status = 'queued'`).run(reason, msgId);
   }
 
+  /** 给发给这个 peer、还在排队、还没有标记的消息都写上 last_error（目标不活跃时补标记）。 */
+  markQueuedSkippedFor(peerId: string, reason: string): number {
+    return Number(
+      this.db
+        .prepare(`UPDATE messages SET last_error = ? WHERE to_peer_id = ? AND status = 'queued' AND last_error IS NULL`)
+        .run(reason, peerId).changes,
+    );
+  }
+
   /** 对话恢复后，清掉发给它、还在排队的消息上的某个跳过标记，让 flush 重新推送。返回清掉的条数。 */
   clearSkipMarks(peerId: string, prefix: string): number {
     return Number(
@@ -1509,6 +1518,8 @@ export class NuntiaStore {
     // 不管开关一律跳过，等 hook 取走（agy 对话恢复后，同步会清掉标记，再交给 flush）
     clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);
     params.push(`${HEADLESS_SKIPPED_PREFIX}%`, `${TARGET_INACTIVE_PREFIX}%`);
+    // 登记已同步成 archived / gone 的也跳过（不依赖调用方能不能读 agy 数据，比如 hook 里的 flush）
+    clauses.push(`p.status NOT IN ('archived', 'gone')`);
     if (options?.excludeHeadlessDeferred) {
       // 没有恢复已退出会话而推迟的消息：等 hook 取走，不再推送（新旧两种前缀都认）
       clauses.push(`(m.last_error IS NULL OR (m.last_error NOT LIKE ? AND m.last_error NOT LIKE ?))`);

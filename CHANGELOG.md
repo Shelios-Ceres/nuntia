@@ -83,6 +83,10 @@
 - 发给 `archived` / `gone` 对话的消息只入队、不推送（推了会把归档的对话叫起来跑），返回里带警告；`last_error` 前缀为 `target-inactive: `，flush 一律跳过。
 - 在 Antigravity 里取消归档后，下一次同步（`nuntia_list_peers`、`nuntia peers`、`peers prune --archived/--gone`）把登记恢复成 idle，别名不变，并清掉那些排队消息的跳过标记，之后的 flush 会推送；对话恢复活动时插件 hook 也会照常取信。
 - `PeerStatus` 多了 `archived` 和 `gone` 两个值。
+- 对话文件不在、但登记在 1 小时内有过活动的，不判 `gone`（Antigravity 可能还没把新对话写盘）。
+- 同步把登记标成 `archived`/`gone` 时，给归档前就在排队的消息补上 `target-inactive:` 标记；flush 也按登记的 status 跳过这两类，hook 里的 flush 同样不会推给已归档的对话。
+- annotations 只认顶层的 `archived:true`：引号里的内容（比如标题）和 `{}` 嵌套块不算。
+- 新增环境变量 `NUNTIA_ANTIGRAVITY_DATA_DIR`，只用来覆盖读归档状态时的 agy 数据目录（主要给测试用）。
 - `nuntia peers prune` 新增 `--archived`、`--gone`。
 
 #### 安装（发布前准备）

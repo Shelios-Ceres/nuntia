@@ -132,6 +132,7 @@ $env:NUNTIA_CLAUDE_REWAKE = "0"; nuntia install claude
 | `CLAUDE_CONFIG_DIR` | Claude 的配置目录。设了以后，MCP 条目写到 `$CLAUDE_CONFIG_DIR/.claude.json`，而不是 `~/.claude.json`。 | `~/.claude` |
 | `CODEX_HOME` | Codex 的主目录。 | `~/.codex` |
 | `NUNTIA_GEMINI_HOME` | Antigravity 插件所用的 `.gemini` 目录位置（安装和卸载都认）。 | `~/.gemini` |
+| `NUNTIA_ANTIGRAVITY_DATA_DIR` | Nuntia 只读地查看 Antigravity 对话是否已归档、是否已不存在时用的数据目录。主要给测试用：指到一个不存在的目录，所有对话都按“没归档”处理。 | `<NUNTIA_GEMINI_HOME>/antigravity` |
 | `T3CODE_HOME` | 遗留项。T3 Code 已不再支持，这个变量现在只用作 spawn 始终拒绝的受保护目录（见“安全模型”）。 | `~/.t3` |
 | `NUNTIA_HOME` | Nuntia 自己的数据目录（数据库、`config.json`、日志）。 | `~/.nuntia` |
 | `NUNTIA_DB_PATH` | 只改数据库文件路径。 | `<NUNTIA_HOME>/nuntia.db` |

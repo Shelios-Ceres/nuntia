@@ -8,6 +8,7 @@ export * from "./relay.js";
 export * from "./validate.js";
 export {
   AntigravityAdapter,
+  isTopLevelArchived,
   readAntigravityConversationState,
   resolveAgentApiCommand,
   resolveAntigravityDataDir,

@@ -125,10 +125,21 @@ export function readAntigravityConversationState(
     const ann = path.join(dataDir, "annotations", `${nativeId}.pbtxt`);
     if (!fs.existsSync(ann)) return "active";
     const text = fs.readFileSync(ann, "utf8");
-    return /(^|[\s{])archived:\s*true(?![A-Za-z0-9_])/.test(text) ? "archived" : "active";
+    return isTopLevelArchived(text) ? "archived" : "active";
   } catch {
     return null;
   }
+}
+
+/**
+ * pbtxt 里有没有顶层的 `archived:true`：先去掉引号里的字符串（标题可能含这几个字），
+ * 再去掉 {...} 嵌套块，只看顶层字段。
+ */
+export function isTopLevelArchived(text: string): boolean {
+  let s = text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+  for (let i = 0; i < 20 && /\{[^{}]*\}/.test(s); i++) s = s.replace(/\{[^{}]*\}/g, "{}");
+  if (/[{}]/.test(s.replace(/\{\}/g, ""))) return false; // 括号不配对：读不懂，当作没归档
+  return /(^|\s)archived:\s*true(?![A-Za-z0-9_])/.test(s);
 }
 
 export function resolveAgentApiCommand(

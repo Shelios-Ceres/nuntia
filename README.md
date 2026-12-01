@@ -132,6 +132,7 @@ All are optional and only needed for non-default locations.
 | `CLAUDE_CONFIG_DIR` | Claude config directory. When set, the MCP entry goes to `$CLAUDE_CONFIG_DIR/.claude.json` instead of `~/.claude.json`. | `~/.claude` |
 | `CODEX_HOME` | Codex home directory. | `~/.codex` |
 | `NUNTIA_GEMINI_HOME` | Location of the `.gemini` directory used for the Antigravity plugin (install and uninstall). | `~/.gemini` |
+| `NUNTIA_ANTIGRAVITY_DATA_DIR` | Antigravity data directory that Nuntia reads (read-only) to tell whether a conversation is archived or gone. Mainly for tests: pointing it at a missing directory makes every conversation count as not archived. | `<NUNTIA_GEMINI_HOME>/antigravity` |
 | `T3CODE_HOME` | Legacy. T3 Code is no longer supported; this is only used as a protected directory that spawns are always refused in (see [Security model](#security-model)). | `~/.t3` |
 | `NUNTIA_HOME` | Where Nuntia keeps its own data (database, `config.json`, logs). | `~/.nuntia` |
 | `NUNTIA_DB_PATH` | Overrides the database file path only. | `<NUNTIA_HOME>/nuntia.db` |

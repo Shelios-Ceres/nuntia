@@ -21,6 +21,7 @@ import {
   type Peer,
   type ReasoningEffort,
   isRemoteOrDevicePath,
+  TARGET_INACTIVE_PREFIX,
 } from "../core/index.js";
 
 // thread_id 会进入 cmd.exe 通知和日志，入口统一按 id 规则校验
@@ -108,6 +109,14 @@ function buildDeliveryHint(result: DispatchResult): {
 } {
   if (result.push_succeeded) {
     return { push_mode: "direct", needs_wakeup_flush: false };
+  }
+  // 目标 agy 对话已归档 / 已不存在：只入队，不要提示调用方去 flush 唤醒它
+  if (
+    result.message.last_error?.startsWith(TARGET_INACTIVE_PREFIX) ||
+    result.to_peer.status === "archived" ||
+    result.to_peer.status === "gone"
+  ) {
+    return { push_mode: "mailbox_only", needs_wakeup_flush: false, note: result.warning };
   }
   if (result.message.delivery_mode === "queue") {
     return { push_mode: "mailbox_only", needs_wakeup_flush: false };

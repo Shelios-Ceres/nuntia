@@ -344,6 +344,22 @@ export class NuntiaRelay {
       loop_guard_triggered: loopGuardTriggered,
     });
 
+    const inactive = toPeer.agent_kind === "antigravity" ? this.antigravityInactiveState(toPeer) : null;
+    if (effectiveMode === "queue" && inactive) {
+      const msg = `Not pushed: the target Antigravity conversation is ${inactive === "archived" ? "archived" : "no longer there"}. The message stays queued in the mailbox; it is picked up if the conversation is restored.`;
+      this.store.setPeerStatus(toPeer.peer_id, inactive);
+      this.store.markQueuedSkipped(created.msg_id, `${TARGET_INACTIVE_PREFIX}${msg}`);
+      this.store.appendDeliveryLog(created.msg_id, "mailbox", "queued", msg);
+      return {
+        message: this.store.getMessageById(created.msg_id)!,
+        from_peer: fromPeer,
+        to_peer: { ...toPeer, status: inactive },
+        push_attempted: false,
+        push_succeeded: false,
+        delivery_channel: "mailbox",
+        warning: msg,
+      };
+    }
     if (effectiveMode === "queue") {
       this.store.appendDeliveryLog(
         created.msg_id,
@@ -411,8 +427,8 @@ export class NuntiaRelay {
 
     // 目标是已归档 / 已不存在的 Antigravity 对话：只入队，不推送（推了会把归档的对话叫起来跑）
     if (toPeer.agent_kind === "antigravity") {
-      const state = this.antigravityStateReader(toPeer.native_id);
-      if (state === "archived" || state === "gone") {
+      const state = this.antigravityInactiveState(toPeer);
+      if (state) {
         this.store.setPeerStatus(toPeer.peer_id, state);
         const why =
           state === "archived"
@@ -841,6 +857,18 @@ export class NuntiaRelay {
    * to automatically cache `project_name <-> projectId` mappings for `nuntia_spawn`.
    */
   /**
+   * 一个 antigravity 登记现在算不算“不活跃”（archived / gone）：
+   * - 读得到 agy 数据就以它为准；读不到（注入了 store 的 relay、目录不在）就看登记里已经同步好的 status；
+   * - 对话文件不在、但登记在 1 小时内有过活动的，不判 gone（agy 可能还没把新对话写盘）。
+   */
+  private antigravityInactiveState(peer: Peer): "archived" | "gone" | null {
+    const read = this.antigravityStateReader(peer.native_id);
+    const state = read ?? (peer.status === "archived" || peer.status === "gone" ? peer.status : null);
+    if (state === "gone" && Date.now() - Date.parse(peer.last_seen_at) < 60 * 60 * 1000) return null;
+    return state === "archived" || state === "gone" ? state : null;
+  }
+
+  /**
    * 把 antigravity 登记的 status 和 agy 本机的对话状态对齐（只读 agy 的数据）：
    * 已归档 → archived，对话文件不在 → gone；之前是 archived/gone、现在又在用 → idle，
    * 并清掉发给它、还在排队的消息上的“目标不活跃”标记，让 flush 重新推送。别名和 last_seen_at 都不动。
@@ -849,11 +877,17 @@ export class NuntiaRelay {
   syncAntigravityArchiveStates(): { archived: number; gone: number; restored: number } {
     const counts = { archived: 0, gone: 0, restored: 0 };
     for (const peer of this.store.listPeers({ agent_kind: "antigravity", unlimited: true })) {
-      const state = this.antigravityStateReader(peer.native_id);
-      if (state === null) continue;
-      if (state === "archived" || state === "gone") {
+      const read = this.antigravityStateReader(peer.native_id);
+      if (read === null) continue;
+      const state = read === "active" ? null : this.antigravityInactiveState(peer);
+      if (state) {
         if (this.store.setPeerStatus(peer.peer_id, state)) counts[state] += 1;
-      } else {
+        // 归档前就在排队、还没打标记的消息也补上标记，免得被别处的 flush 推过去
+        this.store.markQueuedSkippedFor(
+          peer.peer_id,
+          `${TARGET_INACTIVE_PREFIX}the target Antigravity conversation is ${state === "archived" ? "archived" : "no longer there"}; not pushed.`,
+        );
+      } else if (read === "active") {
         if (peer.status === "archived" || peer.status === "gone") {
           this.store.setPeerStatus(peer.peer_id, "idle");
           counts.restored += 1;
