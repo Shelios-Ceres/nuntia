@@ -322,6 +322,16 @@ nuntia aliases agent-scoped off
 - `on` 会先检查 Claude、Codex、Antigravity 上已安装的副本是不是新版，有一个不是就拒绝。用 `--force` 可以跳过这项检查。仍在运行的旧进程不在检查范围内，需要自己确认。
 - 闸门默认是关的。库里已经有不同 agent 的同名别名时，`off` 会被拒绝。
 
+### 会话身份生命周期：`/btw` 与归档
+
+- **Antigravity 的 `/btw` 侧边对话。** `/btw` 侧边对话虽然共享主对话的上下文，但宿主仍会为它分配独立的 Conversation ID（UUID）并正常触发插件 hook（`SessionStart` / `PreInvocation`）。Nuntia 会把它按同项目下的独立会话自动登记，分配顺延的自动别名（例如 `@antigravity:<project>/agy-2`），不会覆盖或顶掉主对话的身份与别名；`/btw` 可以直接用 `nuntia_send` 把结论无损传回主对话或其他会话。
+- **归档不会自动注销会话的身份登记。** 对话归档后，Nuntia 不会自动删除 `~/.nuntia/nuntia.db` 里的登记行，而是采用“自动隐藏 + 停推防打扰 + 别名按需自动让位”：
+  - 对 Antigravity，Nuntia 只读检查 `annotations/<id>.pbtxt` 顶层的 `archived:true` 与 `conversations/<id>.db` 是否存在，将对应登记标为 `archived` 或 `gone`（Codex 同步也会跳过已归档线程）。
+  - `nuntia_list_peers` 默认隐藏 `archived` 和 `gone`（传 `include_archived: true` 可见）；发往它们的消息只入队不唤醒，避免把已归档对话重新叫醒。
+  - 如果之后取消归档且原别名未被复用，下次同步会自动恢复为 `idle`，原别名与历史消息均保留。
+  - 如果新会话通过 `register` 或 `spawn` 显式申请同一别名，旧 `archived` / `gone` 登记会在同一事务内自动改名为 `<原别名>-archive`（冲突时递增 `-archive-2` 等）无感让位，同时保留原 `peer_id` 和历史消息。
+  - 如需从本地数据库手动清理已归档或已不存在的登记，运行 `nuntia peers prune --archived --gone --yes`（删除前自动备份数据库，历史消息保留）。
+
 ## 安全模型
 
 这一节要和[已知问题](#已知问题)一起看。Nuntia 是给你本来就信任的 agent 用的本地工具，**不是** agent 之间的安全边界。

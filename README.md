@@ -322,6 +322,16 @@ nuntia aliases agent-scoped off
 - `on` first checks that the installed copies for Claude, Codex and Antigravity are the new version, and refuses if any is not. `--force` skips this check. Still-running old processes are not checked; verify those yourself.
 - The gate is off by default. `off` is refused while the database already contains same-named aliases from different agents.
 
+### Session lifecycle: `/btw` and archiving
+
+- **Antigravity `/btw` side conversations.** Even though a `/btw` side conversation shares context with its main conversation, Antigravity assigns it its own conversation ID (UUID) and runs the plugin hooks (`SessionStart` / `PreInvocation`). Nuntia registers it as a separate peer in the same project with the next automatic alias (such as `@antigravity:<project>/agy-2`) without overwriting the main conversation's identity or alias. A `/btw` session can pass results back to the main conversation or to any other peer with `nuntia_send`.
+- **Archiving does not auto-unregister a session.** Archiving a conversation does not delete its peer row from `~/.nuntia/nuntia.db`; instead, Nuntia hides it, stops waking it, and reclaims its alias on demand:
+  - For Antigravity, Nuntia reads `annotations/<id>.pbtxt` (top-level `archived:true`) and checks whether `conversations/<id>.db` still exists, marking the peer `archived` or `gone` (Codex sync also skips archived threads).
+  - `nuntia_list_peers` hides `archived` and `gone` peers by default (pass `include_archived: true` to include them). Messages sent to them are queued without waking the target, so an archived conversation is not woken up.
+  - If you unarchive a conversation while its alias is still free, the next sync restores it to `idle` with its original alias and message history intact.
+  - If an active session explicitly claims that alias via `register` or `spawn`, the `archived` / `gone` peer is atomically renamed in the same transaction to `<alias>-archive` (or `-archive-2`, ...) while keeping its `peer_id` and message history.
+  - To remove archived or missing peer entries from the local database manually, run `nuntia peers prune --archived --gone --yes` (backs up the database first and keeps message history).
+
 ## Security model
 
 Read this section together with [Known issues](#known-issues). Nuntia is a local convenience tool for agents you already trust; it is **not** a security boundary between agents.
