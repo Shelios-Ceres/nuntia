@@ -15,6 +15,8 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
 
 ## 目录
 
+- [用 Nuntia 能做什么](#用-nuntia-能做什么)
+  - [与 Antigravity 内置 Conversations API 的区别](#与-antigravity-内置-conversations-api-的区别)
 - [要求](#要求)
 - [安装](#安装)
 - [发出第一条消息](#发出第一条消息)
@@ -28,6 +30,28 @@ Nuntia 是 AI 编程 agent 之间的消息中转。它把 **Claude Code**、**Co
 - [MCP 工具](#mcp-工具)
 - [开发](#开发)
 - [License](#license)
+
+## 用 Nuntia 能做什么
+
+Nuntia 面向的是**多个长期常驻、各自独立工作的会话**（不像 subagent / swarm 那样只用于单次任务内的临时子代理）。常见用法包括：
+
+- **一键拉起会话并一步锁定配置**：通过 `nuntia_spawn`，在一个会话里直接为指定项目拉起新会话，同时指定工作目录、模型、标题、别名和初始指令——不用手动切窗口新建、选目录、挑模型。
+- **单窗口总控 + 多项目并行（Conductor / Lead 工作流）**：日常只盯一个常驻「总控」会话负责沟通、拆任务、看全局；每个项目各自维护一个常驻「Lead」会话。总控把任务说明路径通过 `nuntia_send` 单向派发并叫醒对应 Lead，各项目上下文互不污染，做完后再把结果回传总控。
+- **跨宿主协作（Antigravity ↔ Claude Code ↔ Codex）**：不同工具各有优势，或者旧项目仍留在某个宿主里；通过统一的 `@<agent>:<project>/<alias>` 地址，可以直接把上下文、文件行号或审查意见发给另一个宿主里的会话，无需人工来回复制粘贴。
+- **`/btw` 侧边对话无损回传**：在 Antigravity 中用 `/btw` 做临时排查、方案推演或起草文案，不污染主对话上下文；敲定结论后直接用 `nuntia_send` 发回主对话继续推进。
+- **定时任务主动通知**：让定时巡检或每晚同步脚本在完成或发现异常时，单向给常驻总控发一条提醒消息。
+
+### 与 Antigravity 内置 Conversations API 的区别
+
+Antigravity 自带本地 `ConversationService`（`conversations` 技能），两者定位不同、可以互补：
+
+| 维度 | Antigravity 内置 Conversations API | Nuntia |
+|---|---|---|
+| **作用范围** | 仅限 Antigravity 内部对话 | 跨宿主连通 **Antigravity、Claude Code、Codex** |
+| **核心能力** | 对话生命周期管理（新建、列举、改名、打标、置顶、归档、删除） | **面向常驻会话的消息总线**：收件箱排队、无损正文与行号附件、线程回复、广播、空闲主动叫醒 |
+| **寻址方式** | 原始 `conversationId`（UUID） | 语义化别名（如 `@antigravity:my-app/lead`），归档后自动隐藏并按需让位 |
+| **防死循环设计** | 无内置消息协议 | 默认**单向派发 + 静默 `ack`**，仅在显式设 `requires_reply` 时回复，避免两个 agent 互相客套刷屏 |
+| **调用方式** | 通过 shell 拼 `curl` 调本地 HTTP 接口 + CSRF token | 标准 MCP 工具（`nuntia_send`、`nuntia_spawn`、`nuntia_list_peers` 等），agent 原生直调 |
 
 ## 要求
 

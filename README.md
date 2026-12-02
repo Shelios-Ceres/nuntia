@@ -15,6 +15,8 @@ By default a message is one-way: the receiver does the work and acknowledges sil
 
 ## Contents
 
+- [What you can do with Nuntia](#what-you-can-do-with-nuntia)
+  - [How it compares to Antigravity's built-in Conversations API](#how-it-compares-to-antigravitys-built-in-conversations-api)
 - [Requirements](#requirements)
 - [Install](#install)
 - [Send your first message](#send-your-first-message)
@@ -28,6 +30,28 @@ By default a message is one-way: the receiver does the work and acknowledges sil
 - [MCP tools](#mcp-tools)
 - [Development](#development)
 - [License](#license)
+
+## What you can do with Nuntia
+
+Nuntia is built for **long-lived, independent peer sessions** (unlike subagents or swarms, which are short-lived workers inside a single turn). Typical workflows include:
+
+- **Spin up ready-to-work sessions in one call**: use `nuntia_spawn` from one session to start a new session in another project with its workspace, model, title, alias, and opening prompt already set—no switching windows or picking directories and models by hand.
+- **One coordinator + multiple project leads**: keep a single persistent coordinator session for talking to you, tracking status, and dispatching work, while each repository keeps its own persistent lead session. The coordinator sends a brief path via `nuntia_send` to wake the target lead; each project keeps its own clean context and reports back when done.
+- **Cross-host collaboration (Antigravity ↔ Claude Code ↔ Codex)**: route tasks, file paths, line ranges, or review notes between sessions running in different hosts using one address scheme (`@<agent>:<project>/<alias>`), without manual copy-paste.
+- **Hand off results from `/btw` side conversations**: use an Antigravity `/btw` side thread for ad-hoc exploration or drafting without cluttering your main thread, then send the finalized decision back to the main conversation with `nuntia_send`.
+- **Notifications from scheduled automations**: have a nightly sync or checkup job send a one-way notice to your persistent coordinator when something needs attention.
+
+### How it compares to Antigravity's built-in Conversations API
+
+Antigravity ships with a local `ConversationService` (`conversations` skill). The two solve different problems and complement each other:
+
+| Aspect | Antigravity Conversations API | Nuntia |
+|---|---|---|
+| **Scope** | Antigravity conversations only | Cross-host across **Antigravity, Claude Code, and Codex** |
+| **Primary role** | Conversation lifecycle management (create, list, rename, tag, pin, archive, delete) | **Messaging relay for persistent sessions**: queued inbox, SHA-256 lossless bodies & file-range attachments, reply threads, broadcasts, and active wake-up |
+| **Addressing** | Raw `conversationId` (UUID) | Human-readable aliases (e.g. `@antigravity:my-app/lead`) with archive hiding and on-demand alias reclamation |
+| **Loop prevention** | No built-in messaging protocol | **One-way + silent `ack`** by default; replies only when `requires_reply` is set, preventing chatty ping-pong loops |
+| **Interface** | Shell `curl` against local HTTP+JSON with CSRF token | Standard MCP tools (`nuntia_send`, `nuntia_spawn`, `nuntia_list_peers`, etc.) called natively by agents |
 
 ## Requirements
 
