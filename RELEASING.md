@@ -1,6 +1,6 @@
 # 发布清单（给维护者）
 
-这份清单写给 Nuntia 的维护者，按顺序做。`<version>` 表示新版本号（例如 `0.2.0`），换成你定的值。命令都按 bash 写；在 Windows 上请用 Git Bash，不要用 PowerShell 或 cmd（`NUNTIA_HOME=… 命令` 这种写法、`grep`、`tar` 在那里不成立）。命令都按 bash 写；在 Windows 上请用 Git Bash，不要用 PowerShell 或 cmd（`NUNTIA_HOME=… 命令` 这种写法、`grep`、`tar` 在那里不成立）。
+这份清单写给 Nuntia 的维护者，按顺序做。`<version>` 表示新版本号（例如 `0.2.0`），换成你定的值。命令都按 bash 写；在 Windows 上请用 Git Bash，不要用 PowerShell 或 cmd（`NUNTIA_HOME=… 命令` 这种写法、`grep`、`tar` 在那里不成立）。
 
 > **对外发布的每一步，都要维护者本人亲自操作。** 包括：创建公开仓库、`git push`、`npm publish`、打 tag、建 GitHub Release。脚本或 agent 可以帮你准备和检查（比如下面的第 1 到 6 步），但不要让它们代你执行这些对外的步骤；它们一旦执行就收不回来。
 
@@ -62,7 +62,7 @@ git grep -n "0\.1\.0"
 }
 ```
 
-同时把 README 里的 `<repository-url>` 占位（“From a source checkout”一节的 `git clone` 命令）换成同一个地址，并确认没有别处还留着 `OWNER`：
+同时把 `README.md`（“From a source checkout”一节）和 `README.zh-CN.md`（“从源码仓库安装”一节）里的 `git clone` 占位地址换成同一个地址，并确认没有别处还留着 `OWNER`：
 
 ```bash
 git grep -n "OWNER"
@@ -108,7 +108,7 @@ npm run package:agy
 npm pack
 ```
 
-生成 `nuntia-<version>.tgz`。先看一眼包里装了什么，确认只有预期的文件（`dist/*.mjs`、`plugins/`、`scripts/`、README、CHANGELOG、LICENSE、`package.json`）：
+生成 `nuntia-<version>.tgz`。先看一眼包里装了什么，确认只有预期的文件（`dist/*.mjs`、`plugins/`、`scripts/`、README、CHANGELOG、LICENSE、`THIRD-PARTY-NOTICES.md`、`package.json`）：
 
 ```bash
 tar -tzf nuntia-<version>.tgz
@@ -156,7 +156,7 @@ grep -rliIF -f <临时目录>/words.txt <临时目录>/unpacked
 grep -rlIE '[A-Za-z]:[\\/]+Users|/Users/|/home/[a-z]' <临时目录>/unpacked
 ```
 
-扫描 git 历史，包括所有分支和 tag 上的代码改动、提交说明、作者信息和分支名、tag 名。下面每条命令输出的是命中的**行数**，是 0 才对：
+扫描 git 历史，包括所有分支和 tag 上的代码改动、提交说明、作者信息和分支名、tag 名。**如果之前做过历史改写，请先确认并删除本地历史改写备份 tag（例如 `backup/...`），并执行 `git reflog expire --expire=now --all && git gc --prune=now` 清理不可达对象后再扫描，否则 `git log --all` 会继续扫出旧历史。** 下面每条命令输出的是命中的**行数**，是 0 才对：
 
 ```bash
 git log --all -p | grep -ciF -f <临时目录>/words.txt

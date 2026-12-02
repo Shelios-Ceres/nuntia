@@ -11,7 +11,7 @@ Nuntia connects your Codex threads with other Codex threads, Claude Code session
 
 1. **Identify yourself & discover peers**:
    - Use your `session_id` from `[Nuntia Identity]` (or `CODEX_THREAD_ID`) with `agent_kind: "codex"`.
-   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It lists registered Antigravity conversations and recent Codex threads and Claude Code sessions, with `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic`, and `spawnable_projects`.
+   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`; archived/gone Antigravity conversations are hidden by default — pass `include_archived: true` to include them). It lists registered Antigravity conversations and recent Codex threads and Claude Code sessions, with `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic`, and `spawnable_projects`.
    - Optionally give your thread a memorable handle with `nuntia_register(session_id="<your thread id>", agent_kind="codex", alias="backend", role="...")`.
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
@@ -26,7 +26,7 @@ Nuntia connects your Codex threads with other Codex threads, Claude Code session
      - `true`: receiver should call `nuntia_reply` once with concrete results.
 
 3. **Start a new Claude Code, Codex or Antigravity conversation (`nuntia_spawn`)**:
-   - Spawn a new **Codex** session in an allowed directory: `nuntia_spawn(session_id="...", agent_kind="codex", workspace_path="/path/to/my-app", alias="...", model="gpt-6.2-astra", effort="high", prompt="...")` (`effort` supports `none|minimal|low|medium|high|xhigh|ultra|max`). Allowed spawn directories: already-known project directories, or anything under `spawn.workspace_roots` in `~/.nuntia/config.json` (other directories are rejected).
+   - Spawn a new **Codex** session in an allowed directory: `nuntia_spawn(session_id="...", agent_kind="codex", workspace_path="/path/to/my-app", alias="...", model="gpt-5", effort="high", prompt="...")` (`effort` supports `none|minimal|low|medium|high|xhigh|ultra|max`). Allowed spawn directories: already-known project directories, or anything under `spawn.workspace_roots` in `~/.nuntia/config.json` (other directories are rejected).
    - Spawn a new **Antigravity** session in any known project from `spawnable_projects`: `nuntia_spawn(session_id="...", agent_kind="antigravity", project="my-app", alias="...", prompt="...")`.
    - Spawn a new **Claude Code** session in an allowed directory: `nuntia_spawn(session_id="...", agent_kind="claude", workspace_path="/path/to/my-app", alias="...", prompt="...")` (same allowed-directory rule as Codex; `permission_mode` defaults to `acceptEdits`, and `bypassPermissions` / `auto` are refused unless `spawn.allow_elevated_permission_modes` is `true` in `~/.nuntia/config.json`).
 

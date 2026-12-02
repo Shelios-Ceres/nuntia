@@ -112,7 +112,7 @@ function findStaleInstalledCopies(): string[] {
 }
 
 function printHelp(): void {
-  console.log(`Nuntia (青鸟 · agent-relay) CLI v0.1.0
+  console.log(`Nuntia (青鸟 · agent-relay) CLI v0.2.0
 
 Usage:
   nuntia peers [--agent antigravity] [--project name] [--query text]

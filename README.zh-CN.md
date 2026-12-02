@@ -71,7 +71,7 @@ nuntia install all
 ### 从源码仓库安装（开发用）
 
 ```bash
-git clone <仓库地址> nuntia
+git clone https://github.com/Shelios-Ceres/nuntia.git nuntia
 ```
 
 ```bash
@@ -391,7 +391,7 @@ Codex 的两个文件名（包括数字 `5` 和 `1`）是写死在 Nuntia 里的
 | `nuntia peers`、`nuntia projects [--sync]` | 列出已知会话和项目。遗留的 t3code 项目默认不列，传 `--agent t3code` 才显示。 |
 | `nuntia peers prune [--older-than 14d] [--archived] [--gone] [--agent <kind>] [--yes]` | 删除超过指定时间没活动的会话登记（写成 `<n>d` 或 `<n>h`，至少 1h）。加 `--archived` 和/或 `--gone` 时，改为挑对话已归档或已不存在的 Antigravity 登记，不看时间；同时写了 `--older-than` 时两个条件都要满足。不加 `--yes` 只列出会删哪些。加 `--yes` 时先把数据库备份到 `<NUNTIA_HOME>/backups/`（默认 `~/.nuntia/backups/`）再删；发给这些会话、还没投出去的消息标成 `failed`，历史消息保留。 |
 | `nuntia peers remove <peer_id\|@地址> [...] [--yes]` | 删除指定的会话登记（只认完整 peer_id 或精确地址）。预览、备份和消息处理同 `prune`。 |
-| `nuntia peers release-aliases [--archived] [--gone] [--agent <kind>] [--include-auto] [--yes]` | 把存量 `archived` / `gone` 会话占用的别名改名为 `<别名>-archive`（冲突时顺延 `-archive-2` 等），仅改别名，保留 `peer_id`、状态和历史消息。默认跳过已带 `-archive` 后缀和默认自动别名（加 `--include-auto` 才包含），不加 `--yes` 只预览，加 `--yes` 前先备份数据库。平时新会话复用已归档会话的别名时也会按需自动让位。 |
+| `nuntia peers release-aliases [--archived] [--gone] [--agent <kind>] [--include-auto] [--yes]` | 把存量 `archived` / `gone` 会话占用的别名改名为 `<别名>-archive`（冲突时顺延 `-archive-2` 等），仅改别名，保留 `peer_id`、状态和历史消息。默认跳过已带 `-archive` / `-archived` 后缀和默认自动别名（加 `--include-auto` 才包含），不加 `--yes` 只预览，加 `--yes` 前先备份数据库。平时新会话复用已归档会话的别名时也会按需自动让位。 |
 | `nuntia register` | 登记会话或设置别名。 |
 | `nuntia send`、`nuntia broadcast`、`nuntia reply` | 发消息、发给多个会话、回复消息。 |
 | `nuntia spawn` | 在某个宿主里新开会话。 |
@@ -445,3 +445,5 @@ npm run package:agy
 ## License
 
 MIT
+
+Built by Shelios-Ceres with Antigravity.

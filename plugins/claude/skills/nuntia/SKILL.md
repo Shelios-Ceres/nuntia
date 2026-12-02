@@ -11,7 +11,7 @@ Nuntia connects your Claude Code CLI and Claude Desktop Code sessions with Antig
 
 1. **Identify yourself & discover peers**:
    - Use your `session_id` from `[Nuntia Identity]` (or `NUNTIA_SESSION_ID`) with `agent_kind: "claude"`.
-   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`). It automatically discovers active Antigravity conversations, Codex threads, and Claude sessions (CLI & Desktop) with `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic`, and `spawnable_projects`.
+   - Call `nuntia_list_peers` (filter by `agent_kind`, `project`, `workspace_contains`, or `query`; archived/gone Antigravity conversations are hidden by default — pass `include_archived: true` to include them). It automatically discovers active Antigravity conversations, Codex threads, and Claude sessions (CLI & Desktop) with `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic`, and `spawnable_projects`.
    - Optionally assign a memorable handle with `nuntia_register(session_id="<your session id>", agent_kind="claude", alias="backend", role="...")`.
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:

@@ -643,7 +643,7 @@ describe("Nuntia Core Relay", () => {
             conversationId: "conv-hook-1",
             workspacePaths: ["d:\\work\\Nuntia"],
             cwd: "d:\\work\\Nuntia",
-            modelName: "gemini-4",
+            modelName: "gemini-2.5-pro",
             hookEventName: "SessionStart",
           }),
           env: hookEnv,
@@ -735,10 +735,10 @@ describe("Nuntia Core Relay", () => {
       `INSERT INTO threads (id, name, title, first_user_message, cwd, model, updated_at, archived, source, attached_thread_parent_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    ins.run("codex-thread-1", "Meridian-Misc", "Title 1", "Fix Meridian tray", meridianRaw, "gpt-6.2-astra", nowSec - 60, 0, "vscode", null);
-    ins.run("codex-subagent", "Guardian review", "Guardian review", "Review", meridianRaw, "gpt-6.2-astra", nowSec - 30, 0, "{\"subagent\":{\"other\":\"guardian\"}}", null);
-    ins.run("codex-archived", "Old chat", "Old chat", "Old", meridianRaw, "gpt-6.2-astra", nowSec - 10, 1, "vscode", null);
-    ins.run("codex-attached", "Child", "Child", "Child", meridianRaw, "gpt-6.2-astra", nowSec - 5, 0, "vscode", "codex-thread-1");
+    ins.run("codex-thread-1", "Meridian-Misc", "Title 1", "Fix Meridian tray", meridianRaw, "gpt-5", nowSec - 60, 0, "vscode", null);
+    ins.run("codex-subagent", "Guardian review", "Guardian review", "Review", meridianRaw, "gpt-5", nowSec - 30, 0, "{\"subagent\":{\"other\":\"guardian\"}}", null);
+    ins.run("codex-archived", "Old chat", "Old chat", "Old", meridianRaw, "gpt-5", nowSec - 10, 1, "vscode", null);
+    ins.run("codex-attached", "Child", "Child", "Child", meridianRaw, "gpt-5", nowSec - 5, 0, "vscode", "codex-thread-1");
     cdb.close();
 
     assert.equal(cleanWindowsExtendedPath("\\\\?\\D:\\work\\sample-app"), "D:\\work\\sample-app");
@@ -860,7 +860,7 @@ process.exit(1);
           input: JSON.stringify({
             session_id: "codex-hook-1",
             cwd: "d:\\work\\Nuntia",
-            model: "gpt-6.2-astra",
+            model: "gpt-5",
             hook_event_name: "SessionStart",
           }),
           env: hookEnv,
@@ -1151,14 +1151,14 @@ process.exit(1);
     assert.equal(isReasoningEffort("invalid"), false);
 
     assert.deepEqual(
-      buildCodexSpawnArgs({ workDir: "D:\\work\\Nuntia", model: "gpt-6.2-astra" }),
-      ["exec", "-C", "D:\\work\\Nuntia", "--skip-git-repo-check", "--json", "-m", "gpt-6.2-astra", "-"],
+      buildCodexSpawnArgs({ workDir: "D:\\work\\Nuntia", model: "gpt-5" }),
+      ["exec", "-C", "D:\\work\\Nuntia", "--skip-git-repo-check", "--json", "-m", "gpt-5", "-"],
     );
 
     for (const effort of REASONING_EFFORTS) {
       const args = buildCodexSpawnArgs({
         workDir: "D:\\work\\Nuntia",
-        model: "gpt-6.2-astra",
+        model: "gpt-5",
         effort: ` ${effort.toUpperCase()} `,
       });
       assert.deepEqual(args, [
@@ -1168,7 +1168,7 @@ process.exit(1);
         "--skip-git-repo-check",
         "--json",
         "-m",
-        "gpt-6.2-astra",
+        "gpt-5",
         "-c",
         `model_reasoning_effort="${effort}"`,
         "-",
@@ -1272,7 +1272,7 @@ process.exit(1);
         project: "Nuntia",
         workspace_path: spawnWsDir,
         alias: "codex-low",
-        model: "gpt-6.2-astra",
+        model: "gpt-5",
         effort: "low",
         prompt: "Quick lint pass",
       });
@@ -1302,7 +1302,7 @@ process.exit(1);
         agent_kind: "antigravity",
         project: "Nuntia",
         alias: "agy-worker",
-        model: "gemini-4-neon-high",
+        model: "gemini-2.5-pro",
         effort: "high",
         prompt: "Review architecture",
       });

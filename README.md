@@ -71,7 +71,7 @@ nuntia install all
 ### From a source checkout (for development)
 
 ```bash
-git clone <repository-url> nuntia
+git clone https://github.com/Shelios-Ceres/nuntia.git nuntia
 ```
 
 ```bash
@@ -445,3 +445,5 @@ To also block words of your own (for example private project names), list them i
 ## License
 
 MIT
+
+Built by Shelios-Ceres with Antigravity.

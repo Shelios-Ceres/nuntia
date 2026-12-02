@@ -10,7 +10,7 @@ Nuntia delivers lossless, attributed messages across conversations and wakes up 
 ## Core Workflow
 
 1. **Discover active peers**:
-   - Call `nuntia_list_peers` (filter by `project`, `workspace_contains`, `agent_kind`, or `query`). Each peer shows `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic` (only if that session set it explicitly with `nuntia_register`), and `workspace_path`. Other sessions' user input is not returned.
+   - Call `nuntia_list_peers` (filter by `project`, `workspace_contains`, `agent_kind`, or `query`; archived/gone Antigravity conversations are hidden by default — pass `include_archived: true` to include them). Each peer shows `project_name`, `qualified_alias` (`@<agent>:<project>/<alias>` (e.g. `@claude:my-app/reviewer`)), `topic` (only if that session set it explicitly with `nuntia_register`), and `workspace_path`. Other sessions' user input is not returned.
    - Optionally give the current conversation a memorable handle with `nuntia_register(session_id="<your Conversation ID>", alias="architect", topic="...", role="...")`. Different projects may reuse the same short alias (e.g. `frontend/reviewer` and `backend/reviewer`).
 
 2. **Send a lossless one-way message (`nuntia_send` / `nuntia_broadcast`)**:
@@ -18,7 +18,7 @@ Nuntia delivers lossless, attributed messages across conversations and wakes up 
    - **Group broadcast (`nuntia_broadcast`)**: pass `session_id`, `body`, and one or more target selectors: `to: ["@a", "@b"]`, `project: "my-app"`, `tag: "dev"`, or `all: true` (plus optional `exclude` / `agent_kind`). Sender is automatically excluded, recipients are deduplicated, all share one `thread_id`, and each recipient gets an independent `msg_id` and silent ACK.
    - Recommended: `subject` (concise title) and `attachments` (exact file paths, line ranges, URLs, diffs).
    - `delivery_mode`:
-     - `"wake"` (default): actively pushes and wakes up the target conversation immediately.
+     - `"wake"` (default): actively pushes and wakes up the target conversation immediately (Antigravity via Sidecar + `agentapi`; live Claude via its hooks; Codex via `codex queue`). A Claude session or Codex thread that has exited is resumed (`claude -p --resume` / `codex exec resume`) only if `delivery.allow_headless_resume` is `true` in `~/.nuntia/config.json` (off by default); otherwise the message stays `queued` until that session next starts or finishes a turn.
      - `"queue"`: deposits silently into the target's mailbox for its next turn/hook.
      - `"interrupt"`: high-priority active push.
    - `requires_reply`:

@@ -1,13 +1,18 @@
 {
   "name": "nuntia",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Nuntia (青鸟 · agent-relay) — Lossless, active-wakeup inter-agent and cross-conversation messaging relay.",
   "type": "module",
   "license": "MIT",
+  "author": "Shelios-Ceres",
   "keywords": ["mcp", "claude-code", "codex", "antigravity", "agent", "messaging", "relay"],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/nuntia.git"
+    "url": "git+https://github.com/Shelios-Ceres/nuntia.git"
+  },
+  "homepage": "https://github.com/Shelios-Ceres/nuntia#readme",
+  "bugs": {
+    "url": "https://github.com/Shelios-Ceres/nuntia/issues"
   },
   "bin": {
     "nuntia": "./dist/cli.mjs",
@@ -21,7 +26,8 @@
     "scripts/lib/",
     "README.md",
     "README.zh-CN.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",

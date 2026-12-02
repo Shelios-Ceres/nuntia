@@ -33,11 +33,11 @@
   chmod -R a+rX ~/.gemini/config/plugins/nuntia
   chmod +x ~/.gemini/config/plugins/nuntia/dist/*.mjs
   ```
-  > 也可在解压出 `nuntia` 目录后，用官方 CLI 校验并安装：`agy plugin validate ./nuntia-agy-plugin-0.1.0.zip --strict && agy plugin install ./nuntia`（`agy plugin install` 需传入解压后的目录；若已安装旧版请先卸载或直接覆盖 `~/.gemini/config/plugins/nuntia`）。
+  > 也可在解压出 `nuntia` 目录后，用官方 CLI 校验并安装：`agy plugin validate ./nuntia-agy-plugin-0.2.0.zip --strict && agy plugin install ./nuntia`（`agy plugin install` 需传入解压后的目录；若已安装旧版请先卸载或直接覆盖 `~/.gemini/config/plugins/nuntia`）。
 
 - **Windows**：放到 `%USERPROFILE%\.gemini\config\plugins\nuntia\`
   - 手动解压后把 `nuntia` 文件夹复制到 `%USERPROFILE%\.gemini\config\plugins\nuntia\`；
-  - 或解压出 `nuntia` 目录后在 PowerShell 执行：`agy plugin validate .\nuntia-agy-plugin-0.1.0.zip --strict; agy plugin install .\nuntia`。
+  - 或解压出 `nuntia` 目录后在 PowerShell 执行：`agy plugin validate .\nuntia-agy-plugin-0.2.0.zip --strict; agy plugin install .\nuntia`。
 
 ---
 

@@ -19,7 +19,7 @@ if (!fs.existsSync(pluginJsonPath)) {
 }
 
 const pluginMeta = JSON.parse(fs.readFileSync(pluginJsonPath, "utf8"));
-const version = String(pluginMeta.version || "0.1.0").trim();
+const version = String(pluginMeta.version || "0.2.0").trim();
 const pluginName = String(pluginMeta.name || "nuntia").trim() || "nuntia";
 
 for (const reqEntry of ["mcp-server.mjs", "hook-runner.mjs", "cli.mjs"]) {

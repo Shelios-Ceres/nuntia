@@ -1,7 +1,7 @@
 {
   "name": "nuntia",
   "displayName": "Nuntia (青鸟)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lossless, active-wakeup inter-agent and cross-conversation messaging relay (青鸟传信).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -210,7 +210,7 @@ async function main() {
 
   const server = new McpServer({
     name: "nuntia",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   const defaultAgent = getDefaultAgentKind();
@@ -675,7 +675,7 @@ async function main() {
         .string().max(256)
         .optional()
         .describe(
-          "Optional model tier/slug/ID (e.g. 'flash', 'pro', 'gemini-4-neon-high', 'gpt-6.2-astra', 'sonnet', 'opus'). For Antigravity, reasoning effort is encoded in the model ID suffix.",
+          "Optional model tier/slug/ID (e.g. 'flash', 'pro', 'gemini-2.5-pro', 'gpt-5', 'sonnet', 'opus'). For Antigravity, reasoning effort is encoded in the model ID suffix.",
         ),
       effort: ReasoningEffortSchema.optional().describe(
         "Optional reasoning effort override: Codex supports none|minimal|low|medium|high|xhigh|ultra|max; Claude Code supports low|medium|high|xhigh|max. Safely ignored for Antigravity.",
