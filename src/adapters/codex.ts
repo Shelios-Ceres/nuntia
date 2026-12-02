@@ -14,7 +14,7 @@ import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
   ensureNuntiaDirs,
-  PRIVATE_DIR_MODE,
+  ensurePrivateDir,
   PRIVATE_FILE_MODE,
   resolveExecutableOnPath,
   isRemoteOrDevicePath,
@@ -113,9 +113,7 @@ export function resolveCodexBin(
 
 function getLogsDir(): string {
   const { homeDir } = ensureNuntiaDirs();
-  const dir = path.join(homeDir, "logs");
-  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  return dir;
+  return ensurePrivateDir(path.join(homeDir, "logs"));
 }
 
 function parseJsonlEvents(raw: string): Array<Record<string, unknown>> {

@@ -22,6 +22,22 @@ export function getNuntiaBlobsDir(): string {
   return path.join(getNuntiaHome(), "blobs");
 }
 
+/**
+ * 创建仅所有者可访问的目录（POSIX 下 0o700；Windows 的 mode 参数无效，靠用户目录自身 ACL）。
+ * mkdir 的 mode 受 umask 影响且不改已存在的目录，非 Windows 上再显式 chmodSync 收紧。
+ */
+export function ensurePrivateDir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, PRIVATE_DIR_MODE);
+    } catch {
+      // 不是自己的目录或文件系统不支持：不影响使用
+    }
+  }
+  return dir;
+}
+
 export function ensureNuntiaDirs(): {
   homeDir: string;
   dbPath: string;
@@ -30,20 +46,9 @@ export function ensureNuntiaDirs(): {
   const homeDir = getNuntiaHome();
   const dbPath = getNuntiaDbPath();
   const blobsDir = getNuntiaBlobsDir();
-  // POSIX 上目录只给所有者访问（Windows 的 mode 参数无效，靠用户目录自身的 ACL）
-  fs.mkdirSync(homeDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  ensurePrivateDir(homeDir);
   fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: PRIVATE_DIR_MODE });
-  fs.mkdirSync(blobsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  if (process.platform !== "win32") {
-    // mkdir 的 mode 受 umask 影响且不改已存在的目录；Nuntia 自己的两个目录收紧到 0700
-    for (const dir of [homeDir, blobsDir]) {
-      try {
-        fs.chmodSync(dir, PRIVATE_DIR_MODE);
-      } catch {
-        // 不是自己的目录或文件系统不支持：不影响使用
-      }
-    }
-  }
+  ensurePrivateDir(blobsDir);
   return { homeDir, dbPath, blobsDir };
 }
 

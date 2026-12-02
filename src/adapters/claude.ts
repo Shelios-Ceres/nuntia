@@ -12,7 +12,7 @@ import { loadNuntiaConfig, resumeWorkspaceProblem } from "../core/config.js";
 import {
   buildCleanChildEnv,
   ensureNuntiaDirs,
-  PRIVATE_DIR_MODE,
+  ensurePrivateDir,
   PRIVATE_FILE_MODE,
   resolveCmdExe,
   resolveExecutableOnPath,
@@ -600,9 +600,7 @@ export function buildClaudeResumeArgs(params: {
 
 function getLogsDir(): string {
   const { homeDir } = ensureNuntiaDirs();
-  const dir = path.join(homeDir, "logs");
-  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  return dir;
+  return ensurePrivateDir(path.join(homeDir, "logs"));
 }
 
 /** claude-spawn-*.jsonl 日志保留天数：每次新建 spawn 日志时顺带删除超期的。 */

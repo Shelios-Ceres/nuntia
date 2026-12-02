@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getNuntiaHome } from "./paths.js";
+import { ensurePrivateDir, getNuntiaHome, PRIVATE_FILE_MODE } from "./paths.js";
 import { HEADLESS_DEFERRED_PREFIX, HEADLESS_DEFERRED_REASON, HEADLESS_SKIPPED_PREFIX, type PushResult } from "./types.js";
 
 /**
@@ -10,10 +10,9 @@ import { HEADLESS_DEFERRED_PREFIX, HEADLESS_DEFERRED_REASON, HEADLESS_SKIPPED_PR
  */
 export function appendAuditLine(entry: Record<string, unknown>): boolean {
   try {
-    const dir = path.join(getNuntiaHome(), "logs");
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = ensurePrivateDir(path.join(getNuntiaHome(), "logs"));
     const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
-    fs.appendFileSync(path.join(dir, "spawn-audit.log"), line, "utf8");
+    fs.appendFileSync(path.join(dir, "spawn-audit.log"), line, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
     return true;
   } catch {
     return false;
